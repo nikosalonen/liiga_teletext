@@ -27,7 +27,8 @@ pub fn validate_args(args: &Args) -> Result<(), AppError> {
         || args.reset_cache
         || args.new_api_domain.is_some()
         || args.new_log_file_path.is_some()
-        || args.clear_log_file_path;
+        || args.clear_log_file_path
+        || args.black_background.is_some();
     if args.update && other_command {
         return Err(AppError::config_error(
             "--update cannot be combined with other commands",
@@ -84,10 +85,10 @@ pub async fn handle_list_config_command() -> Result<(), AppError> {
     Ok(())
 }
 
-/// Handles configuration update commands (--config, --set-log-file, --clear-log-file).
+/// Handles configuration update commands (--config, --set-log-file,
+/// --clear-log-file, --set-black-background).
 ///
 /// Updates configuration based on the provided arguments and saves changes.
-/// Handles domain updates, log file path changes, and clearing log file paths.
 /// Tests API URL before saving when a new domain is provided.
 pub async fn handle_config_update_command(args: &Args) -> Result<(), AppError> {
     use crate::constants::colors::*;
@@ -136,6 +137,10 @@ pub async fn handle_config_update_command(args: &Args) -> Result<(), AppError> {
             Print("  Custom log file path cleared. Using default location.\n"),
             ResetColor
         );
+    }
+
+    if let Some(enabled) = args.black_background {
+        config.black_background = enabled;
     }
 
     // No saved domain: a fresh install, or LIIGA_API_DOMAIN is used instead
@@ -302,11 +307,12 @@ mod tests {
     #[test]
     fn update_cannot_be_combined_with_other_commands() {
         for other in [
-            ["--update", "--once"],
-            ["--update", "--version"],
-            ["--update", "--list-config"],
+            &["--update", "--once"][..],
+            &["--update", "--version"],
+            &["--update", "--list-config"],
+            &["--update", "--set-black-background", "off"],
         ] {
-            assert!(validate_args(&parse(&other)).is_err(), "{other:?}");
+            assert!(validate_args(&parse(other)).is_err(), "{other:?}");
         }
     }
 }

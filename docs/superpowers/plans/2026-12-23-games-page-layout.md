@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Background is color 16. No new colors, and no setting to turn the background off.
+- Background is color 16. No new colors. (A setting to turn the background off was added later; see the spec.)
 - No extra rows per game. Goal types (`YV`, `IM`, ...) are never cut.
 - Page width in `--once`: 80 columns, or 136 with `--wide`.
 - Before every commit: `cargo fmt`, `cargo clippy --all-features --all-targets -- -D warnings`, `cargo test --all-features`.

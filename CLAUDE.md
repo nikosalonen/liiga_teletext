@@ -71,7 +71,7 @@ Rendering:
 - **`data_fetcher/cache/`** — Multi-level TTL caching (HTTP responses, tournaments, games, goals, players) and persistent disk-backed player name store
 - **`data_fetcher/player_names/`** — Name formatting and disambiguation (e.g., "Saarela #7")
 - **`teletext_ui/`** — Teletext page structure, rendering pipeline, pagination, display modes, standings display, bracket display, season utils
-- **`teletext_ui/layout/`** — Column layout management, ANSI cache, layout config. Frames are made black by `ansi::on_black`, so new drawing code needs no background of its own
+- **`teletext_ui/layout/`** — Column layout management, ANSI cache, layout config. Frames are made black by `ansi::on_black`, so new drawing code needs no background of its own. `TeletextPage::on_page_background` skips that when the user turned the background off: `main` passes the setting to `set_black_background` once, and every page picks it up in `TeletextPage::new`
 - **`ui/interactive/`** — Interactive event loop: state management, navigation, refresh coordination, input handling, change detection, standings/series display
 - **`schemas/`** — JSON schemas for API responses (game schedule, game details)
 - **`ui/components/`** — Team abbreviations
@@ -124,7 +124,7 @@ Only `Config::load` asks for the API domain on a first run. Code that can do wit
 
 TOML config at platform-specific paths (Linux: `~/.config/liiga_teletext/`, macOS: `~/Library/Application Support/liiga_teletext/`, Windows: `%APPDATA%\liiga_teletext/`).
 
-Environment variable overrides: `LIIGA_API_DOMAIN`, `LIIGA_LOG_FILE`, `LIIGA_HTTP_TIMEOUT`, `LIIGA_BRACKET_GRACE_DAYS` (extends playoff bracket visibility, e.g. `400` to view last season's bracket in the off-season).
+Environment variable overrides: `LIIGA_API_DOMAIN`, `LIIGA_LOG_FILE`, `LIIGA_HTTP_TIMEOUT`, `LIIGA_BLACK_BACKGROUND` (`on`/`off`, default on; `black_background` in the config file, saved with `--set-black-background`), `LIIGA_BRACKET_GRACE_DAYS` (extends playoff bracket visibility, e.g. `400` to view last season's bracket in the off-season).
 
 ### Releases
 

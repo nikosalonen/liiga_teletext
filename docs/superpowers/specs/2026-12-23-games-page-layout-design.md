@@ -36,7 +36,7 @@ RUNKOSARJA
 
 ## Changes
 
-### 1. The page is always black
+### 1. The page is black by default
 
 - Every screen gets a black background (color 16, which themes don't change):
   games, standings, bracket, calendar, loading and error pages.
@@ -47,7 +47,10 @@ RUNKOSARJA
 - `--once` doesn't clear the screen, so it first paints a black block as wide
   as the page (80 columns, or 136 with `--wide`) and as tall as its content.
   The shell prompt after it keeps the user's own colors.
-- There is no setting to turn this off.
+- A setting turns this off, and then the terminal's own background shows. It is
+  on by default. It is `black_background` in `config.toml`, saved with
+  `--set-black-background on|off`, and `LIIGA_BLACK_BACKGROUND` overrides it for
+  one run. (Added on request after the first version, which had no setting.)
 
 ### 2. The score sits next to the teams
 
@@ -120,6 +123,5 @@ RUNKOSARJA
 
 ## Calls made without asking
 
-- The black background has no off switch.
 - The standings line is included, although it wasn't in the mockup.
 - The live clock moves to the right of the score.

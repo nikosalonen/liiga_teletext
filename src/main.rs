@@ -60,7 +60,10 @@ async fn main() -> Result<(), AppError> {
     }
 
     // Handle configuration updates
-    if args.new_api_domain.is_some() || args.new_log_file_path.is_some() || args.clear_log_file_path
+    if args.new_api_domain.is_some()
+        || args.new_log_file_path.is_some()
+        || args.clear_log_file_path
+        || args.black_background.is_some()
     {
         return commands::handle_config_update_command(&args).await;
     }
@@ -78,7 +81,8 @@ async fn main() -> Result<(), AppError> {
     let version_check = version::spawn_version_check();
 
     // Load config first to fail early if there's an issue
-    let _config = Config::load().await?;
+    let config = Config::load().await?;
+    teletext_ui::set_black_background(config.black_background);
 
     if args.reset_cache {
         let count = data_fetcher::cache::clear_all_cache_files().await;

@@ -11,6 +11,7 @@ use crossterm::{execute, style::Print};
 use jiff::civil::Date;
 use std::cell::Cell;
 use std::io::{Stdout, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ui::teletext::colors::*;
 
@@ -64,6 +65,17 @@ pub struct TeletextPage {
     /// Terminal width to lay out for instead of the live one. Tests set it so
     /// wide and compact pagination can run at a known width.
     pub(super) terminal_width_override: Option<u16>,
+    /// Whether frames are drawn on black instead of the terminal's background
+    pub(super) black_background: bool,
+}
+
+/// Whether new pages are drawn on black. Pages are built in many places, so
+/// this is kept for the whole process instead of being passed to each of them.
+static BLACK_BACKGROUND: AtomicBool = AtomicBool::new(true);
+
+/// Turns the black background on or off for pages created after this call.
+pub fn set_black_background(enabled: bool) {
+    BLACK_BACKGROUND.store(enabled, Ordering::Relaxed);
 }
 
 #[derive(Debug)]
@@ -198,6 +210,7 @@ impl TeletextPage {
             initial_fetched_date: None,
             page_input_display: None,
             terminal_width_override: None,
+            black_background: BLACK_BACKGROUND.load(Ordering::Relaxed),
         }
     }
 
@@ -614,7 +627,7 @@ impl TeletextPage {
 
         // --once doesn't clear the screen, so it paints its own black block
         // under the content, down to the footer
-        if self.ignore_height_limit {
+        if self.ignore_height_limit && self.black_background {
             let rows = if self.show_footer {
                 super::footer::calculate_footer_position(true, current_line, self.screen_height) + 1
             } else {
@@ -624,7 +637,16 @@ impl TeletextPage {
             buffer.insert_str(0, &black_block(rows, width));
         }
 
-        Ok(on_black(&buffer))
+        Ok(self.on_page_background(buffer))
+    }
+
+    /// The finished `frame` on the background the user chose.
+    pub(super) fn on_page_background(&self, frame: String) -> String {
+        if self.black_background {
+            on_black(&frame)
+        } else {
+            frame
+        }
     }
 
     // --- Mode utility methods ---
@@ -811,6 +833,36 @@ mod tests {
         let frame = page.build_frame(80).unwrap();
         assert!(frame.contains("\x1b[4;1H\x1b[80X"));
         assert!(!frame.contains("\x1b[5;1H\x1b[80X"));
+    }
+
+    #[test]
+    fn test_frames_without_black_background_change_only_the_background() {
+        let mut page = page_with_one_scheduled_game();
+        page.set_screen_height(24);
+        page.show_auto_refresh_indicator();
+        let black_frame = page.build_frame(80).unwrap();
+        let black_animation = page.build_animation_frame(80, 24);
+
+        page.black_background = false;
+        let frame = page.build_frame(80).unwrap();
+        let animation = page.build_animation_frame(80, 24);
+
+        for plain in [&frame, &animation] {
+            assert!(!plain.contains("\x1b[48;5;16m"));
+        }
+        assert_eq!(on_black(&frame), black_frame);
+        assert_eq!(on_black(&animation), black_animation);
+    }
+
+    #[test]
+    fn test_once_frame_without_black_background_paints_no_block() {
+        // Erasing cells would remove what the terminal shows behind the page
+        let mut page = page_with_one_scheduled_game().with_ignore_height_limit(true);
+        page.black_background = false;
+        let frame = page.build_frame(80).unwrap();
+        assert!(!frame.contains("\x1b[48;5;16m"));
+        assert!(!frame.contains("\x1b[80X"));
+        assert!(frame.contains("TPS"));
     }
 
     #[test]

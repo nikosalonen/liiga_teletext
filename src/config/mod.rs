@@ -24,6 +24,10 @@ pub struct Config {
     /// HTTP timeout in seconds for API requests. Defaults to 10 seconds if not specified.
     #[serde(default = "default_http_timeout")]
     pub http_timeout_seconds: u64,
+    /// Draws every page on black. When false, the terminal's own background
+    /// shows behind the pages.
+    #[serde(default = "default_black_background")]
+    pub black_background: bool,
 }
 
 /// The form an API domain is saved in: `https://` in front, also in place of
@@ -43,12 +47,28 @@ fn default_http_timeout() -> u64 {
     crate::constants::DEFAULT_HTTP_TIMEOUT_SECONDS
 }
 
+/// Black, like a teletext page on a TV
+fn default_black_background() -> bool {
+    true
+}
+
+/// Reads an on/off setting typed by a person: `on`, `true`, `yes` or `1`, and
+/// `off`, `false`, `no` or `0`, in any case.
+pub fn parse_on_off(value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Ok(true),
+        "off" | "false" | "no" | "0" => Ok(false),
+        _ => Err("use on or off".to_string()),
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
             api_domain: String::new(),
             log_file_path: None,
             http_timeout_seconds: default_http_timeout(),
+            black_background: default_black_background(),
         }
     }
 }
@@ -62,6 +82,7 @@ impl Config {
     /// - `LIIGA_API_DOMAIN` - Override API domain
     /// - `LIIGA_LOG_FILE` - Override log file path
     /// - `LIIGA_HTTP_TIMEOUT` - Override HTTP timeout in seconds (default: 10)
+    /// - `LIIGA_BLACK_BACKGROUND` - Override the black background (default: on)
     ///
     /// # Returns
     /// * `Ok(Config)` - Successfully loaded or created configuration
@@ -111,6 +132,10 @@ impl Config {
 
         if let Some(timeout) = lookup("LIIGA_HTTP_TIMEOUT").and_then(|s| s.parse::<u64>().ok()) {
             self.http_timeout_seconds = timeout;
+        }
+
+        if let Some(Ok(enabled)) = lookup("LIIGA_BLACK_BACKGROUND").map(|s| parse_on_off(&s)) {
+            self.black_background = enabled;
         }
     }
 
@@ -325,6 +350,22 @@ impl Config {
             ResetColor
         );
 
+        // Black Background
+        let background_source = if std::env::var("LIIGA_BLACK_BACKGROUND").is_ok() {
+            " (from env)"
+        } else {
+            ""
+        };
+        let background = if config.black_background { "on" } else { "off" };
+        let _ = execute!(
+            stdout(),
+            SetForegroundColor(TELETEXT_CYAN),
+            Print(format!("  Black Background{background_source}\n")),
+            SetForegroundColor(TELETEXT_WHITE),
+            Print(format!("  {background}\n\n")),
+            ResetColor
+        );
+
         // Log File Location
         let _ = execute!(
             stdout(),
@@ -390,8 +431,7 @@ impl Config {
         }
         let content = toml::to_string_pretty(&Config {
             api_domain: normalize_api_domain(&self.api_domain),
-            log_file_path: self.log_file_path.clone(),
-            http_timeout_seconds: self.http_timeout_seconds,
+            ..self.clone()
         })?;
         let mut file = fs::File::create(path).await?;
         file.write_all(content.as_bytes()).await?;
@@ -565,6 +605,7 @@ api_domain = "https://api.example.com"
             api_domain: "https://api.example.com".to_string(),
             log_file_path: Some("/custom/log/path".to_string()),
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
         config.save_to_path(&config_path_str).await.unwrap();
         assert!(config_path.exists());
@@ -596,6 +637,7 @@ api_domain = "https://api.example.com"
             api_domain: "api.example.com".to_string(),
             log_file_path: None,
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
         config.save_to_path(&config_path_str).await.unwrap();
         let content = tokio::fs::read_to_string(&config_path).await.unwrap();
@@ -618,6 +660,7 @@ api_domain = "https://api.example.com"
             api_domain: "http://api.example.com".to_string(),
             log_file_path: None,
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
         config.save_to_path(&config_path_str).await.unwrap();
         let content = tokio::fs::read_to_string(&config_path).await.unwrap();
@@ -641,6 +684,7 @@ api_domain = "https://api.example.com"
             api_domain: "https://api.example.com".to_string(),
             log_file_path: None,
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
         config.save_to_path(&config_path_str).await.unwrap();
         assert!(config_dir.exists());
@@ -656,6 +700,7 @@ api_domain = "https://api.example.com"
             api_domain: "https://api.example.com".to_string(),
             log_file_path: Some("/custom/log/path".to_string()),
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
         original_config
             .save_to_path(&config_path_str)
@@ -699,6 +744,7 @@ api_domain = "https://api.example.com"
             api_domain: "https://api.example.com".to_string(),
             log_file_path: Some("/custom/log/path".to_string()),
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
         test_config
             .save_to_path(&temp_config_path_str)
@@ -744,6 +790,7 @@ invalid_field = [1, 2, 3, "unclosed_string
             api_domain: "https://api.example.com".to_string(),
             log_file_path: Some("/custom/log/path".to_string()),
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
 
         // Test serialization
@@ -763,6 +810,7 @@ invalid_field = [1, 2, 3, "unclosed_string
             api_domain: "https://api.example.com".to_string(),
             log_file_path: None,
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
 
         // Test serialization
@@ -872,6 +920,7 @@ another_extra = 123
                 api_domain: input.to_string(),
                 log_file_path: None,
                 http_timeout_seconds: default_http_timeout(),
+                ..Config::default()
             };
 
             // Save the config
@@ -951,6 +1000,7 @@ another_extra = 123
             api_domain: "https://api.example.com".to_string(),
             log_file_path: None,
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
 
         // This should create all the nested directories
@@ -978,6 +1028,7 @@ another_extra = 123
             api_domain: "https://api.example.com/path?param=value&other=123#fragment".to_string(),
             log_file_path: Some("/path/with spaces/and-dashes_underscores.log".to_string()),
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
 
         let temp_dir = tempdir().unwrap();
@@ -1017,12 +1068,14 @@ another_extra = 123
             api_domain: "https://api.example.com".to_string(),
             log_file_path: None,
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
 
         let config_with_some = Config {
             api_domain: "https://api.example.com".to_string(),
             log_file_path: Some("/custom/path.log".to_string()),
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         };
 
         // Test serialization behavior
@@ -1042,21 +1095,25 @@ another_extra = 123
                 api_domain: "https://api.example.com".to_string(),
                 log_file_path: None,
                 http_timeout_seconds: default_http_timeout(),
+                ..Config::default()
             },
             Config {
                 api_domain: "http://localhost:8080".to_string(),
                 log_file_path: Some("/tmp/test.log".to_string()),
                 http_timeout_seconds: default_http_timeout(),
+                ..Config::default()
             },
             Config {
                 api_domain: "api.example.com".to_string(),
                 log_file_path: None,
                 http_timeout_seconds: default_http_timeout(),
+                ..Config::default()
             },
             Config {
                 api_domain: "localhost".to_string(),
                 log_file_path: None,
                 http_timeout_seconds: default_http_timeout(),
+                ..Config::default()
             },
         ];
 
@@ -1077,18 +1134,21 @@ another_extra = 123
                 api_domain: "".to_string(),
                 log_file_path: None,
                 http_timeout_seconds: default_http_timeout(),
+                ..Config::default()
             },
             // Invalid domain format
             Config {
                 api_domain: "invalid_domain".to_string(),
                 log_file_path: None,
                 http_timeout_seconds: default_http_timeout(),
+                ..Config::default()
             },
             // Empty log file path
             Config {
                 api_domain: "https://api.example.com".to_string(),
                 log_file_path: Some("".to_string()),
                 http_timeout_seconds: default_http_timeout(),
+                ..Config::default()
             },
         ];
 
@@ -1105,6 +1165,7 @@ another_extra = 123
             api_domain: "https://file.example.com".to_string(),
             log_file_path: Some("/file/log/path.log".to_string()),
             http_timeout_seconds: default_http_timeout(),
+            ..Config::default()
         }
     }
 
@@ -1114,6 +1175,7 @@ another_extra = 123
             ("LIIGA_API_DOMAIN", "https://env.example.com"),
             ("LIIGA_LOG_FILE", "/env/log/path.log"),
             ("LIIGA_HTTP_TIMEOUT", "25"),
+            ("LIIGA_BLACK_BACKGROUND", "off"),
         ]);
         let mut config = file_config();
         config.apply_env_overrides(|name| env.get(name).map(|value| value.to_string()));
@@ -1121,6 +1183,50 @@ another_extra = 123
         assert_eq!(config.api_domain, "https://env.example.com");
         assert_eq!(config.log_file_path, Some("/env/log/path.log".to_string()));
         assert_eq!(config.http_timeout_seconds, 25);
+        assert!(!config.black_background);
+    }
+
+    #[test]
+    fn test_black_background_is_on_unless_the_file_turns_it_off() {
+        let parse = |line: &str| {
+            toml::from_str::<Config>(&format!("api_domain = \"https://a.example.com\"\n{line}"))
+                .unwrap()
+                .black_background
+        };
+        assert!(Config::default().black_background);
+        assert!(parse(""));
+        assert!(!parse("black_background = false"));
+    }
+
+    #[test]
+    fn test_env_override_accepts_common_on_and_off_words() {
+        for (value, expected) in [
+            ("on", true),
+            ("TRUE", true),
+            ("1", true),
+            ("yes", true),
+            ("off", false),
+            ("False", false),
+            ("0", false),
+            ("no", false),
+        ] {
+            let mut config = file_config();
+            config.black_background = !expected;
+            config.apply_env_overrides(|name| {
+                (name == "LIIGA_BLACK_BACKGROUND").then(|| value.to_string())
+            });
+            assert_eq!(config.black_background, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn test_env_override_ignores_an_unknown_black_background_value() {
+        let mut config = file_config();
+        config.black_background = false;
+        config.apply_env_overrides(|name| {
+            (name == "LIIGA_BLACK_BACKGROUND").then(|| "maybe".to_string())
+        });
+        assert!(!config.black_background);
     }
 
     #[test]
