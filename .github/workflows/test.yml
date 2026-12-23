@@ -38,11 +38,14 @@ jobs:
           RUST_BACKTRACE: 1
         run: cargo test --all-features
 
-      # The runner is set to UTC, where two of these tests can't tell a wrong
-      # time zone from the right one.
+      # The runner is set to UTC, where some of these tests can't tell a wrong
+      # time zone from the right one. A copy in place of the link gives a zone
+      # without a name.
       - name: Run time zone tests on a machine set to Finland
         run: |
           sudo ln -sf /usr/share/zoneinfo/Europe/Helsinki /etc/localtime
+          cargo test --all-features --test local_time_tests
+          sudo cp --remove-destination /usr/share/zoneinfo/Europe/Helsinki /etc/localtime
           cargo test --all-features --test local_time_tests
 
   msrv:

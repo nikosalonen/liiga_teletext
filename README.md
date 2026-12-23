@@ -170,7 +170,8 @@ may be wrong:
 - `TZ` forces UTC on a machine set to another timezone
 - `TZ` can't be read, as in `TZ=helsinki`. The app then uses the machine's
   timezone, which the warning names
-- the machine's timezone data can't be read
+- the machine's timezone can't be read, so times are shown in UTC. A machine
+  without `/etc/localtime` counts as set to UTC and gets no warning
 
 In interactive mode the warning appears after you quit.
 
