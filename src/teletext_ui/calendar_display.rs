@@ -5,7 +5,7 @@ use crate::data_fetcher::models::calendar::{CalendarGame, CalendarGameState, Sea
 use crate::teletext_ui::bracket_display::truncate_team_name;
 use crate::teletext_ui::core::TeletextRow;
 use crate::teletext_ui::formatting::finnish_weekday;
-use chrono::{Datelike, Days, NaiveDate};
+use jiff::civil::Date;
 
 // ANSI 256 colors, matching the bracket page
 const WHITE: u8 = 231;
@@ -41,7 +41,7 @@ fn fg(code: u8) -> String {
     format!("\x1b[38;5;{code}m")
 }
 
-fn finnish_month(month: u32) -> &'static str {
+fn finnish_month(month: i8) -> &'static str {
     match month {
         1 => "TAMMIKUU",
         2 => "HELMIKUU",
@@ -88,8 +88,8 @@ fn visible_width(text: &str) -> usize {
 /// selected day (`compact_month`).
 pub fn render_calendar(
     calendar: &SeasonCalendar,
-    cursor: NaiveDate,
-    today: NaiveDate,
+    cursor: Date,
+    today: Date,
     max_width: usize,
     max_lines: usize,
 ) -> Vec<TeletextRow> {
@@ -105,8 +105,8 @@ pub fn render_calendar(
 /// out of the way, the weeks nearly always have room for blank rows.
 fn side_by_side(
     calendar: &SeasonCalendar,
-    cursor: NaiveDate,
-    today: NaiveDate,
+    cursor: Date,
+    today: Date,
     max_lines: usize,
 ) -> Vec<String> {
     let spaced_grid = month_grid(calendar, cursor, today, true);
@@ -147,12 +147,7 @@ fn side_by_side(
 
 /// The month with the day's games under it, for narrow terminals. The weeks
 /// get blank rows only when every game still fits under them.
-fn stacked(
-    calendar: &SeasonCalendar,
-    cursor: NaiveDate,
-    today: NaiveDate,
-    max_lines: usize,
-) -> Vec<String> {
+fn stacked(calendar: &SeasonCalendar, cursor: Date, today: Date, max_lines: usize) -> Vec<String> {
     let games = calendar.games_on(cursor);
     let summary_height = if games.is_empty() { 1 } else { 2 + games.len() };
     let spaced = month_grid(calendar, cursor, today, true);
@@ -174,8 +169,8 @@ fn stacked(
 /// the selected week always stay.
 fn compact_month(
     calendar: &SeasonCalendar,
-    cursor: NaiveDate,
-    today: NaiveDate,
+    cursor: Date,
+    today: Date,
     max_lines: usize,
 ) -> Vec<String> {
     let mut lines = month_grid(calendar, cursor, today, false);
@@ -190,9 +185,7 @@ fn compact_month(
     // Title and weekday header stay; the rest are weeks
     let weeks = lines.split_off(2);
     let room = max_lines.saturating_sub(lines.len()).clamp(1, weeks.len());
-    let first_of_month = cursor.with_day(1).expect("day 1 exists in every month");
-    let leading_days = first_of_month.weekday().num_days_from_monday() as usize;
-    let selected_week = (leading_days + cursor.day0() as usize) / 7;
+    let selected_week = (leading_days(cursor) + cursor.day() - 1) as usize / 7;
     // Center the selected week, without running past either end of the month
     let first_shown = selected_week
         .saturating_sub((room - 1) / 2)
@@ -201,15 +194,15 @@ fn compact_month(
     lines
 }
 
+/// Days of the month's first week that belong to the month before it.
+fn leading_days(cursor: Date) -> i8 {
+    cursor.first_of_month().weekday().to_monday_zero_offset()
+}
+
 /// Title, weekday header and one row per week, Monday first, with ISO week
 /// numbers in the first column. `spaced` puts a blank row under the header
 /// and between the weeks.
-fn month_grid(
-    calendar: &SeasonCalendar,
-    cursor: NaiveDate,
-    today: NaiveDate,
-    spaced: bool,
-) -> Vec<String> {
+fn month_grid(calendar: &SeasonCalendar, cursor: Date, today: Date, spaced: bool) -> Vec<String> {
     let mut lines = vec![
         format!(
             "{}{} {}{RESET}",
@@ -221,35 +214,36 @@ fn month_grid(
         format!("{}vk  ma  ti  ke  to  pe  la  su{RESET}", fg(CYAN)),
     ];
 
-    let first_of_month = cursor.with_day(1).expect("day 1 exists in every month");
-    let mut week_start =
-        first_of_month - Days::new(u64::from(first_of_month.weekday().num_days_from_monday()));
-    while week_start.month() == cursor.month() || week_start < first_of_month {
+    // Weeks go by day numbers, which are below 1 or past the month's end for
+    // days of other months. Such days never become a `Date`: after 31.12.9999
+    // there are none.
+    let days_in_month = cursor.days_in_month();
+    let date_of = |day: i8| {
+        let date = cursor.with().day(day).build();
+        date.expect("the day is in the month")
+    };
+    let mut monday = 1 - leading_days(cursor);
+    while monday <= days_in_month {
         if spaced {
             lines.push(String::new());
         }
-        let mut line = format!("{}{:>2}{RESET} ", fg(DIM), week_start.iso_week().week());
-        for offset in 0..7 {
-            let day = week_start + Days::new(offset);
-            if day.month() == cursor.month() {
-                line.push_str(&day_cell(calendar, day, cursor, today));
+        let week = date_of(monday.max(1)).iso_week_date().week();
+        let mut line = format!("{}{week:>2}{RESET} ", fg(DIM));
+        for day in monday..monday + 7 {
+            if (1..=days_in_month).contains(&day) {
+                line.push_str(&day_cell(calendar, date_of(day), cursor, today));
             } else {
                 line.push_str(&" ".repeat(CELL_WIDTH));
             }
         }
         lines.push(line.trim_end().to_string());
-        week_start = week_start + Days::new(7);
+        monday += 7;
     }
     lines
 }
 
 /// One day cell, colored by what the day holds.
-fn day_cell(
-    calendar: &SeasonCalendar,
-    day: NaiveDate,
-    cursor: NaiveDate,
-    today: NaiveDate,
-) -> String {
+fn day_cell(calendar: &SeasonCalendar, day: Date, cursor: Date, today: Date) -> String {
     let cell = format!(" {:>2} ", day.day());
     if day == cursor {
         return format!("\x1b[48;5;{CYAN}m{}{cell}{RESET}", fg(BLACK));
@@ -273,12 +267,7 @@ fn day_cell(
 /// The selected day's title line, a blank line and its games, in at most
 /// `max_lines`. `spaced` puts a blank line between the games; the caller
 /// checks that they fit.
-fn day_summary(
-    games: &[CalendarGame],
-    day: NaiveDate,
-    max_lines: usize,
-    spaced: bool,
-) -> Vec<String> {
+fn day_summary(games: &[CalendarGame], day: Date, max_lines: usize, spaced: bool) -> Vec<String> {
     if max_lines == 0 {
         return Vec::new();
     }
@@ -291,7 +280,7 @@ fn day_summary(
         "{}{} {}  {count}{RESET}",
         fg(CYAN),
         finnish_weekday(day),
-        day.format("%d.%m.%Y")
+        day.strftime("%d.%m.%Y")
     )];
     if games.is_empty() || max_lines < 3 {
         return lines;
@@ -350,10 +339,10 @@ fn game_line(game: &CalendarGame) -> String {
 mod tests {
     use super::*;
     use crate::data_fetcher::models::ScheduleApiGame;
-    use chrono::FixedOffset;
+    use jiff::tz::{TimeZone, offset};
 
-    fn date(text: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    fn date(text: &str) -> Date {
+        text.parse().unwrap()
     }
 
     fn game(start: &str, home: &str, away: &str, started: bool, ended: bool) -> ScheduleApiGame {
@@ -377,7 +366,7 @@ mod tests {
     }
 
     fn calendar(games: &[ScheduleApiGame]) -> SeasonCalendar {
-        SeasonCalendar::from_schedule_in(2027, games, &FixedOffset::east_opt(7200).unwrap())
+        SeasonCalendar::from_schedule_in(2027, games, &TimeZone::fixed(offset(2)))
     }
 
     /// The text of each row, without color codes.

@@ -8,7 +8,7 @@ use crate::data_fetcher::GameData;
 use crate::data_fetcher::models::bracket::PlayoffBracket;
 use crate::data_fetcher::models::calendar::SeasonCalendar;
 use crate::teletext_ui::TeletextPage;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use std::time::{Duration, Instant};
 
 /// Which view mode is active in the interactive UI
@@ -188,7 +188,7 @@ pub struct NavigationState {
     /// Accumulated digits for teletext-style page number entry (e.g. "22")
     pub page_input: String,
     /// The day selected in the calendar view
-    pub calendar_cursor: Option<NaiveDate>,
+    pub calendar_cursor: Option<Date>,
 }
 
 impl NavigationState {
@@ -800,8 +800,8 @@ mod tests {
         assert!(!state.needs_refresh());
     }
 
-    fn day(text: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    fn day(text: &str) -> Date {
+        text.parse().unwrap()
     }
 
     /// A state in the calendar view at `cursor` with the 2026-2027 season stored.

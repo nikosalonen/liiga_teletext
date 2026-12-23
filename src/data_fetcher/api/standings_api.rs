@@ -1,7 +1,8 @@
 use crate::config::Config;
 use crate::data_fetcher::models::standings::{StandingsEntry, StandingsResponse};
 use crate::error::AppError;
-use chrono::{Datelike, Utc};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use std::collections::HashMap;
 use tracing::{info, instrument};
 
@@ -21,9 +22,10 @@ pub async fn fetch_standings(
     config: &Config,
     live_mode: bool,
 ) -> Result<(Vec<StandingsEntry>, Vec<u16>), AppError> {
-    let now = Utc::now();
-    let season = season_for_date(now.year(), now.month());
-    fetch_standings_for_season(config, live_mode, season, is_lookahead_month(now.month())).await
+    let now = Timestamp::now().to_zoned_datetime(TimeZone::UTC);
+    let month = now.month() as u32;
+    let season = season_for_date(now.year().into(), month);
+    fetch_standings_for_season(config, live_mode, season, is_lookahead_month(month)).await
 }
 
 /// True during the off-season look-ahead window, when the upcoming season's

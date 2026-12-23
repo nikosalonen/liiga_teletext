@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use jiff::{SignedDuration, Timestamp};
 use tracing::{debug, info, warn};
 use ttl_cache::TtlCache;
 
@@ -253,12 +254,12 @@ pub fn has_live_games(response: &ScheduleResponse) -> bool {
 }
 
 /// How long before a game's scheduled start its day's data counts as "starting soon".
-const STARTING_SOON_LEAD: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
+const STARTING_SOON_LEAD: SignedDuration = SignedDuration::from_mins(5);
 
 /// Keep the short TTL for up to this long after a game's scheduled start while
 /// the API still says it has not started. This covers a late puck drop but stops
 /// a postponed game from keeping its date on the short TTL forever.
-const LATE_START_GRACE: chrono::TimeDelta = chrono::TimeDelta::minutes(60);
+const LATE_START_GRACE: SignedDuration = SignedDuration::from_mins(60);
 
 /// Picks the cache TTL (in seconds) for a schedule response:
 /// - `LIVE_GAMES_SECONDS` while any game is in progress.
@@ -272,30 +273,26 @@ const LATE_START_GRACE: chrono::TimeDelta = chrono::TimeDelta::minutes(60);
 /// cut-off matters because the TTL is fixed when the entry is written: a
 /// response fetched at T-6 min with a full 10-minute TTL would otherwise stay
 /// cached past puck drop and hide the game start.
-pub fn schedule_cache_ttl(
-    response: &ScheduleResponse,
-    now: chrono::DateTime<chrono::Utc>,
-    default_ttl: u64,
-) -> u64 {
+pub fn schedule_cache_ttl(response: &ScheduleResponse, now: Timestamp, default_ttl: u64) -> u64 {
     if has_live_games(response) {
         return cache_ttl::LIVE_GAMES_SECONDS;
     }
 
     let mut ttl = default_ttl;
     for game in response.games.iter().filter(|game| !game.started) {
-        let Ok(start) = chrono::DateTime::parse_from_rfc3339(&game.start) else {
+        let Ok(start) = game.start.parse::<Timestamp>() else {
             continue;
         };
-        let since_start = now.signed_duration_since(start);
+        let since_start = now.duration_since(start);
         if in_start_window(since_start) {
             return cache_ttl::STARTING_GAMES_SECONDS;
         }
         // Window still ahead: expire the entry no later than when it opens
         let until_window = -STARTING_SOON_LEAD - since_start;
-        if until_window > chrono::TimeDelta::zero() {
+        if until_window > SignedDuration::ZERO {
             // Less than a second to go counts as one: rounding it down to 0
             // must not leave the entry on the full default TTL
-            ttl = ttl.min(until_window.num_seconds().max(1).unsigned_abs());
+            ttl = ttl.min(until_window.as_secs().max(1).unsigned_abs());
         }
     }
     ttl
@@ -303,7 +300,7 @@ pub fn schedule_cache_ttl(
 
 /// Whether `since_start` (now minus a game's scheduled start) falls in the
 /// window where a game that has not started yet counts as "starting".
-fn in_start_window(since_start: chrono::TimeDelta) -> bool {
+fn in_start_window(since_start: SignedDuration) -> bool {
     (-STARTING_SOON_LEAD..=LATE_START_GRACE).contains(&since_start)
 }
 
@@ -314,13 +311,13 @@ fn in_start_window(since_start: chrono::TimeDelta) -> bool {
 /// late puck drop for as long as `schedule_cache_ttl` keeps that day's data
 /// short-lived. With a shorter refresh window, the loop stopped polling a game
 /// that started more than 10 minutes late, and it never showed as started.
-pub fn is_awaiting_start(game: &GameData, now: chrono::DateTime<chrono::Utc>) -> bool {
+pub fn is_awaiting_start(game: &GameData, now: Timestamp) -> bool {
     if game.score_type != ScoreType::Scheduled || game.start.is_empty() {
         return false;
     }
 
-    match chrono::DateTime::parse_from_rfc3339(&game.start) {
-        Ok(start) => in_start_window(now.signed_duration_since(start)),
+    match game.start.parse::<Timestamp>() {
+        Ok(start) => in_start_window(now.duration_since(start)),
         Err(e) => {
             warn!(
                 "Failed to parse start time '{}' for {} vs {}: {e}",
@@ -333,7 +330,7 @@ pub fn is_awaiting_start(game: &GameData, now: chrono::DateTime<chrono::Utc>) ->
 
 /// Determines whether the cache should be completely bypassed for games near their start time.
 pub fn should_bypass_cache_for_starting_games(current_games: &[GameData]) -> bool {
-    let now = chrono::Utc::now();
+    let now = Timestamp::now();
     current_games.iter().any(|game| {
         let awaiting_start = is_awaiting_start(game, now);
         if awaiting_start {
@@ -348,10 +345,7 @@ pub fn should_bypass_cache_for_starting_games(current_games: &[GameData]) -> boo
 
 /// TTL for a parsed tournament response: `schedule_cache_ttl` with
 /// `COMPLETED_GAMES_SECONDS` (1 hour) as the default.
-fn tournament_cache_ttl(
-    response: &ScheduleResponse,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Duration {
+fn tournament_cache_ttl(response: &ScheduleResponse, now: Timestamp) -> Duration {
     Duration::from_secs(schedule_cache_ttl(
         response,
         now,
@@ -361,7 +355,7 @@ fn tournament_cache_ttl(
 
 /// Caches tournament data with automatic live and starting-soon game detection.
 pub async fn cache_tournament_data(key: String, data: ScheduleResponse) {
-    let ttl = tournament_cache_ttl(&data, chrono::Utc::now());
+    let ttl = tournament_cache_ttl(&data, Timestamp::now());
     if ttl < game_state_ttl(false) {
         info!(
             "Short-lived tournament cache entry: key={key}, ttl={}s",
@@ -413,7 +407,8 @@ pub async fn clear_tournament_cache() {
 #[cfg(test)]
 mod schedule_ttl_tests {
     use super::*;
-    use chrono::{DateTime, TimeZone, Utc};
+    use jiff::civil::date;
+    use jiff::tz::TimeZone;
 
     /// Builds a response with one game per `(start, started, ended)` entry.
     fn response_with_games(games: &[(&str, bool, bool)]) -> ScheduleResponse {
@@ -441,8 +436,10 @@ mod schedule_ttl_tests {
         response_with_games(&[(start, started, ended)])
     }
 
-    fn at(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 10, 1, hour, minute, second)
+    /// A time on 1 October 2026 in UTC.
+    fn at(hour: i8, minute: i8, second: i8) -> Timestamp {
+        TimeZone::UTC
+            .to_timestamp(date(2026, 10, 1).at(hour, minute, second, 0))
             .unwrap()
     }
 
@@ -450,7 +447,7 @@ mod schedule_ttl_tests {
     const EARLY_START: &str = "2026-10-01T12:00:00Z";
     const DEFAULT_TTL: u64 = cache_ttl::COMPLETED_GAMES_SECONDS;
 
-    fn ttl_at(response: &ScheduleResponse, now: DateTime<Utc>) -> u64 {
+    fn ttl_at(response: &ScheduleResponse, now: Timestamp) -> u64 {
         schedule_cache_ttl(response, now, DEFAULT_TTL)
     }
 
@@ -525,7 +522,7 @@ mod schedule_ttl_tests {
     #[test]
     fn fetch_less_than_a_second_before_the_window_expires_when_it_opens() {
         let response = response_with_game(START, false, false);
-        let now = at(15, 24, 59) + chrono::TimeDelta::milliseconds(500);
+        let now = at(15, 24, 59) + SignedDuration::from_millis(500);
         assert_eq!(ttl_at(&response, now), 1);
     }
 

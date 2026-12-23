@@ -11,11 +11,13 @@ use super::series_utils::{get_subheader, is_playoff_type, playoff_phase_name, se
 use crate::data_fetcher::models::bracket::PlayoffBracket;
 use crate::data_fetcher::models::calendar::SeasonCalendar;
 use crate::data_fetcher::{GameData, is_historical_date};
+use crate::local_time;
 use crate::teletext_ui::bracket_display::render_bracket;
 use crate::teletext_ui::calendar_display::render_calendar;
 use crate::teletext_ui::formatting::finnish_weekday;
 use crate::teletext_ui::{GameResultData, TeletextPage, TeletextRow};
-use chrono::NaiveDate;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use std::collections::{HashMap, HashSet};
 
 /// Configuration for creating or restoring a teletext page
@@ -553,15 +555,10 @@ pub fn starts_after_today(game: &GameData) -> bool {
 
     // Parse the start date to validate it's on a future date (not just future time today)
     // Expected format: YYYY-MM-DDThh:mm:ssZ
-    match chrono::DateTime::parse_from_rfc3339(&game.start) {
+    match game.start.parse::<Timestamp>() {
         Ok(game_start) => {
-            // Convert to local timezone for date comparison
-            let game_local = game_start.with_timezone(&chrono::Local);
-            let now_local = chrono::Local::now();
-
-            // Extract just the date parts for comparison
-            let game_date = game_local.date_naive();
-            let today = now_local.date_naive();
+            let game_date = game_start.to_zoned_datetime(local_time::zone()).date();
+            let today = local_time::today();
 
             let is_future = game_date > today;
 
@@ -645,7 +642,7 @@ pub fn create_bracket_page(
 /// terminal the month shows only the weeks around `cursor`.
 pub fn create_calendar_page(
     calendar: &SeasonCalendar,
-    cursor: NaiveDate,
+    cursor: Date,
     disable_links: bool,
     terminal_width: u16,
     terminal_height: u16,
@@ -657,7 +654,7 @@ pub fn create_calendar_page(
 
     // The same content height pagination uses
     let max_lines = usize::from(terminal_height.saturating_sub(5));
-    let today = chrono::Local::now().date_naive();
+    let today = local_time::today();
     let max_width = usize::from(terminal_width).saturating_sub(crate::teletext_ui::CONTENT_MARGIN);
     for row in render_calendar(calendar, cursor, today, max_width, max_lines) {
         if let TeletextRow::BracketLine(line) = row {
@@ -670,9 +667,8 @@ pub fn create_calendar_page(
 /// Formats a date string for display in Finnish format with the weekday
 /// ("la 18.01."), so a date reached with Shift+arrows is easy to place.
 pub fn format_date_for_display(date_str: &str) -> String {
-    // Parse the date using chrono for better error handling
-    match NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
-        Ok(date) => format!("{} {}", finnish_weekday(date), date.format("%d.%m.")),
+    match Date::strptime("%Y-%m-%d", date_str) {
+        Ok(date) => format!("{} {}", finnish_weekday(date), date.strftime("%d.%m.")),
         Err(_) => date_str.to_string(), // Fallback if parsing fails
     }
 }
@@ -755,9 +751,7 @@ mod tests {
             game.result = "".to_string();
             game.score_type = ScoreType::Scheduled;
             game.played_time = 0;
-            game.start = (chrono::Utc::now() + chrono::Duration::days(30))
-                .format("%Y-%m-%dT%H:%M:%SZ")
-                .to_string();
+            game.start = (Timestamp::now() + jiff::SignedDuration::from_hours(30 * 24)).to_string();
             game
         };
 

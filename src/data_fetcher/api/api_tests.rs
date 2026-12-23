@@ -15,7 +15,7 @@ use super::season_utils::is_historical_date_with_current_time;
 #[cfg(test)]
 use super::tournament_api::{
     NextGames, best_next_game_date, best_previous_game_date, fetch_day_data, fetch_tournament_data,
-    find_future_games_fallback, handle_no_games_found,
+    find_future_games_fallback, handle_no_games_found, should_use_this_date,
 };
 #[cfg(test)]
 use super::tournament_logic::{build_tournament_list_fallback, determine_active_tournaments};
@@ -36,7 +36,7 @@ use crate::data_fetcher::models::{
     DayGames, DetailedGameResponse, ScheduleApiGame, ScheduleGame, ScheduleResponse, ScheduleTeam,
 };
 #[cfg(test)]
-use chrono::{Local, Utc};
+use crate::local_time;
 #[cfg(test)]
 use reqwest::Client;
 #[cfg(test)]
@@ -59,6 +59,12 @@ mod tests {
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path, query_param},
     };
+
+    /// The moment the local clock shows `text`.
+    fn local(text: &str) -> jiff::ZonedDateTime {
+        let time: jiff::civil::DateTime = text.parse().unwrap();
+        time.to_zoned_datetime(local_time::zone()).unwrap()
+    }
 
     fn create_mock_config() -> Config {
         Config {
@@ -1467,9 +1473,7 @@ mod tests {
     #[test]
     fn test_is_historical_date_august_transition() {
         // Mock current date as August 2024
-        let current_time = chrono::DateTime::parse_from_rfc3339("2024-08-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Local);
+        let current_time = &local("2024-08-15T12:00:00");
 
         // Test August transition scenario: current_month is 8, date_month is between 5-7
         // These should be historical (from previous season)
@@ -1509,9 +1513,7 @@ mod tests {
     fn test_is_historical_date_year_boundary() {
         // Test year boundary cases
         // Mock current date as January 2023
-        let current_time = chrono::DateTime::parse_from_rfc3339("2023-01-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Local);
+        let current_time = &local("2023-01-15T12:00:00");
 
         // Date in September 2022 compared to current date in January 2023
         // This should be historical (previous year)
@@ -1548,9 +1550,7 @@ mod tests {
         // and date_month is between 9-4 (regular season months)
 
         // Mock current date as June 2024 (off-season)
-        let current_time = chrono::DateTime::parse_from_rfc3339("2024-06-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Local);
+        let current_time = &local("2024-06-15T12:00:00");
 
         // These should be historical (from previous season)
         assert!(is_historical_date_with_current_time(
@@ -1607,9 +1607,7 @@ mod tests {
         // during both in-season and off-season periods
 
         // Mock current date as December 2024 (in-season)
-        let current_time = chrono::DateTime::parse_from_rfc3339("2024-12-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Local);
+        let current_time = &local("2024-12-15T12:00:00");
 
         // These should NOT be historical (current year)
         assert!(!is_historical_date_with_current_time(
@@ -1670,7 +1668,7 @@ mod tests {
     fn test_is_historical_date_edge_cases() {
         // Test edge cases and invalid inputs
         // Use current time for edge case tests
-        let current_time = Utc::now().with_timezone(&Local);
+        let current_time = &local_time::now();
 
         // Invalid date format should return false
         assert!(!is_historical_date_with_current_time(
@@ -1682,9 +1680,7 @@ mod tests {
 
         // Same year, different months - these depend on current month
         // Let's test with a specific current time to avoid flaky tests
-        let specific_current_time = chrono::DateTime::parse_from_rfc3339("2024-08-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Local);
+        let specific_current_time = &local("2024-08-15T12:00:00");
 
         assert!(!is_historical_date_with_current_time(
             "2024-08-15",
@@ -1706,9 +1702,7 @@ mod tests {
         )); // Future month in same year
 
         // Test the specific case reported by the user
-        let january_2025_time = chrono::DateTime::parse_from_rfc3339("2025-01-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Local);
+        let january_2025_time = &local("2025-01-15T12:00:00");
         assert!(!is_historical_date_with_current_time(
             "2025-09-09",
             january_2025_time
@@ -1721,9 +1715,7 @@ mod tests {
 
         // Scenario 1: During playoffs (April 2024), looking at regular season games
         // Mock current date as April 2024
-        let current_time_april = chrono::DateTime::parse_from_rfc3339("2024-04-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Local);
+        let current_time_april = &local("2024-04-15T12:00:00");
 
         // Regular season games from current year should NOT be historical
         assert!(!is_historical_date_with_current_time(
@@ -1757,9 +1749,7 @@ mod tests {
 
         // Scenario 2: During preseason (September 2024), looking at previous season
         // Mock current date as September 2024
-        let current_time_september = chrono::DateTime::parse_from_rfc3339("2024-09-15T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Local);
+        let current_time_september = &local("2024-09-15T12:00:00");
 
         // Previous year games should be historical
         assert!(is_historical_date_with_current_time(
@@ -1957,20 +1947,15 @@ mod tests {
 
     #[test]
     fn test_determine_fetch_date_with_time_deterministic() {
-        use chrono::{Local, TimeZone};
-
-        // Create a fixed date for deterministic testing
-        let _base_date = Local.with_ymd_and_hms(2024, 1, 15, 0, 0, 0).unwrap();
-
         // Test morning time (before noon) - should show yesterday's games
-        let morning_time = Local.with_ymd_and_hms(2024, 1, 15, 11, 59, 59).unwrap();
+        let morning_time = &local("2024-01-15T11:59:59");
         let (date, is_cutoff) = determine_fetch_date_with_time(None, morning_time);
 
         assert_eq!(date, "2024-01-14"); // Yesterday's date
         assert!(is_cutoff); // Should be marked as pre-noon cutoff
 
         // Test noon time (at/after noon) - should show today's games
-        let noon_time = Local.with_ymd_and_hms(2024, 1, 15, 12, 0, 0).unwrap();
+        let noon_time = &local("2024-01-15T12:00:00");
         let (date, is_cutoff) = determine_fetch_date_with_time(None, noon_time);
 
         assert_eq!(date, "2024-01-15"); // Today's date
@@ -1986,17 +1971,15 @@ mod tests {
 
     #[test]
     fn test_determine_fetch_date_with_time_edge_cases() {
-        use chrono::{Local, TimeZone};
-
         // Test edge case: exactly at noon
-        let exactly_noon = Local.with_ymd_and_hms(2024, 1, 15, 12, 0, 0).unwrap();
+        let exactly_noon = &local("2024-01-15T12:00:00");
         let (date, is_cutoff) = determine_fetch_date_with_time(None, exactly_noon);
 
         assert_eq!(date, "2024-01-15"); // Today's date at noon
         assert!(!is_cutoff); // Noon is considered "after noon"
 
         // Test edge case: one second before noon
-        let one_second_before_noon = Local.with_ymd_and_hms(2024, 1, 15, 11, 59, 59).unwrap();
+        let one_second_before_noon = &local("2024-01-15T11:59:59");
         let (date, is_cutoff) = determine_fetch_date_with_time(None, one_second_before_noon);
 
         assert_eq!(date, "2024-01-14"); // Yesterday's date before noon
@@ -3007,6 +2990,15 @@ mod tests {
             previous_game_date: previous_game_date.map(str::to_string),
             next_game_date: next_game_date.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn test_regular_season_within_a_week_beats_an_earlier_date() {
+        let practice = Some("2026-09-05".to_string());
+        let use_regular_season =
+            |date| should_use_this_date(&practice, date, "runkosarja", "2026-09-01");
+        assert!(use_regular_season("2026-09-08"));
+        assert!(!use_regular_season("2026-09-09"));
     }
 
     #[test]

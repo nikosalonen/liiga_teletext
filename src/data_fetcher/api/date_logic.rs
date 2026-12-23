@@ -1,6 +1,8 @@
 //! Date determination and season logic utilities
 
-use chrono::{Datelike, Local, Utc};
+use crate::local_time;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use tracing::info;
 
 // Tournament season constants for month-based logic
@@ -18,15 +20,9 @@ pub fn is_preseason_only_month(month: u32) -> bool {
 
 /// Determines the date to fetch data for based on custom date or current time.
 /// Returns today's date if games should be shown today, otherwise yesterday's date.
-/// Uses UTC internally for consistent calculations, formats as local date for display.
 /// Also returns whether this date was chosen due to pre-noon cutoff logic.
 pub fn determine_fetch_date(custom_date: Option<String>) -> (String, bool) {
-    // Use UTC for internal calculations to avoid DST issues
-    let now_utc = Utc::now();
-    // Convert to local time for the date decision logic
-    let now_local = now_utc.with_timezone(&Local);
-
-    determine_fetch_date_with_time(custom_date, now_local)
+    determine_fetch_date_with_time(custom_date, &local_time::now())
 }
 
 /// Internal helper function for determining fetch date with injected time.
@@ -40,7 +36,7 @@ pub fn determine_fetch_date(custom_date: Option<String>) -> (String, bool) {
 /// * `(String, bool)` - Tuple of (date_string, is_pre_noon_cutoff)
 pub fn determine_fetch_date_with_time(
     custom_date: Option<String>,
-    now_local: chrono::DateTime<chrono::Local>,
+    now_local: &ZonedDateTime,
 ) -> (String, bool) {
     use crate::data_fetcher::processors::should_show_todays_games_with_time;
 
@@ -48,15 +44,15 @@ pub fn determine_fetch_date_with_time(
         Some(date) => (date, false), // Custom date provided, not due to cutoff
         None => {
             if should_show_todays_games_with_time(now_local) {
-                let date_str = now_local.format("%Y-%m-%d").to_string();
+                let date_str = now_local.date().to_string();
                 info!("Using today's date: {date_str}");
                 (date_str, false)
             } else {
                 let yesterday = now_local
-                    .date_naive()
-                    .pred_opt()
+                    .date()
+                    .yesterday()
                     .expect("Date underflow cannot happen with valid date");
-                let date_str = yesterday.format("%Y-%m-%d").to_string();
+                let date_str = yesterday.to_string();
                 info!(
                     "Using yesterday's date due to pre-noon cutoff: {}",
                     date_str
@@ -67,6 +63,13 @@ pub fn determine_fetch_date_with_time(
     }
 }
 
+fn current_utc_year() -> i32 {
+    Timestamp::now()
+        .to_zoned_datetime(TimeZone::UTC)
+        .year()
+        .into()
+}
+
 /// Parses a date string and determines the hockey season
 /// Hockey seasons typically start in September and end in April/May
 /// Returns (year, month, season)
@@ -75,11 +78,11 @@ pub fn parse_date_and_season(date: &str) -> (i32, u32, i32) {
     let (year, month) = if date_parts.len() >= 2 {
         let y = date_parts[0]
             .parse::<i32>()
-            .unwrap_or_else(|_| Utc::now().year());
+            .unwrap_or_else(|_| current_utc_year());
         let m = date_parts[1].parse::<u32>().unwrap_or(1);
         (y, m)
     } else {
-        (Utc::now().year(), 1)
+        (current_utc_year(), 1)
     };
 
     // Ice hockey season: if month >= 9, season = year+1, else season = year

@@ -6,7 +6,10 @@
 //! further fetches.
 
 use super::ScheduleApiGame;
-use chrono::{DateTime, Datelike, NaiveDate, TimeZone};
+use crate::local_time;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use std::collections::BTreeMap;
 
 /// The season a date belongs to, named by the year it ends in (the API's
@@ -14,12 +17,9 @@ use std::collections::BTreeMap;
 ///
 /// July starts the next season, because the August practice games belong to
 /// the season that starts in September. Standings use the same split.
-pub fn season_for_date(date: NaiveDate) -> i32 {
-    if date.month() <= 6 {
-        date.year()
-    } else {
-        date.year() + 1
-    }
+pub fn season_for_date(date: Date) -> i32 {
+    let year = i32::from(date.year());
+    if date.month() <= 6 { year } else { year + 1 }
 }
 
 /// Where a calendar game stands.
@@ -46,28 +46,26 @@ pub struct CalendarGame {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SeasonCalendar {
     pub season: i32,
-    games_by_date: BTreeMap<NaiveDate, Vec<CalendarGame>>,
+    games_by_date: BTreeMap<Date, Vec<CalendarGame>>,
 }
 
 impl SeasonCalendar {
     /// Builds the calendar from season schedule games, placing each game on
     /// its date in the local time zone.
     pub fn from_schedule(season: i32, games: &[ScheduleApiGame]) -> Self {
-        Self::from_schedule_in(season, games, &chrono::Local)
+        Self::from_schedule_in(season, games, &local_time::zone())
     }
 
     /// [`Self::from_schedule`] in a given time zone, so tests don't depend
     /// on the machine's zone.
-    pub fn from_schedule_in<Tz: TimeZone>(season: i32, games: &[ScheduleApiGame], tz: &Tz) -> Self
-    where
-        Tz::Offset: std::fmt::Display,
-    {
-        let mut dated: Vec<(DateTime<Tz>, CalendarGame)> = games
+    pub fn from_schedule_in(season: i32, games: &[ScheduleApiGame], tz: &TimeZone) -> Self {
+        let mut dated: Vec<(ZonedDateTime, CalendarGame)> = games
             .iter()
-            .filter_map(|game| match DateTime::parse_from_rfc3339(&game.start) {
+            .filter_map(|game| match game.start.parse::<Timestamp>() {
                 Ok(start) => {
-                    let start = start.with_timezone(tz);
-                    Some((start.clone(), calendar_game(game, &start)))
+                    let start = start.to_zoned_datetime(tz.clone());
+                    let calendar_game = calendar_game(game, &start);
+                    Some((start, calendar_game))
                 }
                 Err(e) => {
                     // Without a start time the game has no day to sit on
@@ -82,12 +80,9 @@ impl SeasonCalendar {
             .collect();
         dated.sort_by(|(a, _), (b, _)| a.cmp(b));
 
-        let mut games_by_date: BTreeMap<NaiveDate, Vec<CalendarGame>> = BTreeMap::new();
+        let mut games_by_date: BTreeMap<Date, Vec<CalendarGame>> = BTreeMap::new();
         for (start, game) in dated {
-            games_by_date
-                .entry(start.date_naive())
-                .or_default()
-                .push(game);
+            games_by_date.entry(start.date()).or_default().push(game);
         }
         Self {
             season,
@@ -96,11 +91,11 @@ impl SeasonCalendar {
     }
 
     /// The games on `date`, in start order. Empty when there are none.
-    pub fn games_on(&self, date: NaiveDate) -> &[CalendarGame] {
+    pub fn games_on(&self, date: Date) -> &[CalendarGame] {
         self.games_by_date.get(&date).map_or(&[], Vec::as_slice)
     }
 
-    pub fn has_games_on(&self, date: NaiveDate) -> bool {
+    pub fn has_games_on(&self, date: Date) -> bool {
         self.games_by_date.contains_key(&date)
     }
 
@@ -111,15 +106,12 @@ impl SeasonCalendar {
 
     /// Whether `date` falls in this calendar's season, i.e. whether this
     /// calendar can answer for it without fetching another season.
-    pub fn covers(&self, date: NaiveDate) -> bool {
+    pub fn covers(&self, date: Date) -> bool {
         season_for_date(date) == self.season
     }
 }
 
-fn calendar_game<Tz: TimeZone>(game: &ScheduleApiGame, start: &DateTime<Tz>) -> CalendarGame
-where
-    Tz::Offset: std::fmt::Display,
-{
+fn calendar_game(game: &ScheduleApiGame, start: &ZonedDateTime) -> CalendarGame {
     let state = if game.ended {
         let finished_type = game.finished_type.as_deref();
         CalendarGameState::Final {
@@ -133,7 +125,7 @@ where
     };
 
     CalendarGame {
-        start_time: start.format("%H.%M").to_string(),
+        start_time: start.strftime("%H.%M").to_string(),
         home_team: game.home_team_name.clone(),
         away_team: game.away_team_name.clone(),
         home_goals: game.home_team_goals,
@@ -145,14 +137,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
+    use jiff::tz::offset;
 
-    fn finland_winter() -> FixedOffset {
-        FixedOffset::east_opt(2 * 3600).unwrap()
+    fn finland_winter() -> TimeZone {
+        TimeZone::fixed(offset(2))
     }
 
-    fn date(text: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    fn date(text: &str) -> Date {
+        text.parse().unwrap()
     }
 
     fn schedule_game(id: i32, start: &str, started: bool, ended: bool) -> ScheduleApiGame {

@@ -6,7 +6,8 @@ use crate::data_fetcher::api::tournament_logic::{TournamentType, fetch_tournamen
 use crate::data_fetcher::models::ScheduleApiGame;
 use crate::data_fetcher::models::bracket::{PlayoffBracket, build_playoff_bracket};
 use crate::error::AppError;
-use chrono::{DateTime, Utc};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use tracing::info;
 
 /// Returns the bracket visibility grace period in days. Defaults to
@@ -24,16 +25,18 @@ fn bracket_grace_days() -> i64 {
 /// ago than the grace period — i.e. the bracket belongs to a finished
 /// season. During playoffs the latest game start is always recent or in
 /// the future, so an active bracket is never considered stale.
-fn is_bracket_stale(games: &[ScheduleApiGame], now: DateTime<Utc>, grace_days: i64) -> bool {
+fn is_bracket_stale(games: &[ScheduleApiGame], now: Timestamp, grace_days: i64) -> bool {
     let latest_start = games
         .iter()
         .filter(|g| g.play_off_phase.is_some())
-        .filter_map(|g| DateTime::parse_from_rfc3339(&g.start).ok())
-        .map(|dt| dt.with_timezone(&Utc))
+        .filter_map(|g| g.start.parse::<Timestamp>().ok())
         .max();
 
     match latest_start {
-        Some(latest) => now.signed_duration_since(latest) > chrono::Duration::days(grace_days),
+        Some(latest) => {
+            now.duration_since(latest)
+                > SignedDuration::from_secs(grace_days.saturating_mul(24 * 60 * 60))
+        }
         // No parsable playoff games: nothing to declare stale
         None => false,
     }
@@ -47,7 +50,10 @@ pub async fn fetch_playoff_bracket(config: &Config) -> Result<PlayoffBracket, Ap
     let client = create_http_client_with_timeout(config.http_timeout_seconds)?;
 
     // Determine current season from today's date
-    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let today = Timestamp::now()
+        .to_zoned_datetime(TimeZone::UTC)
+        .date()
+        .to_string();
     let (_year, _month, season) = parse_date_and_season(&today);
 
     info!("Fetching playoff bracket for season {season}");
@@ -69,7 +75,7 @@ pub async fn fetch_playoff_bracket(config: &Config) -> Result<PlayoffBracket, Ap
     let mut bracket = build_playoff_bracket(&games, &season_str);
 
     let grace_days = bracket_grace_days();
-    if bracket.has_data && is_bracket_stale(&games, Utc::now(), grace_days) {
+    if bracket.has_data && is_bracket_stale(&games, Timestamp::now(), grace_days) {
         info!(
             "Playoff bracket for season {season} concluded more than {grace_days} days ago, hiding playoffs view"
         );
@@ -109,10 +115,8 @@ mod tests {
         }
     }
 
-    fn at(date: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(date)
-            .unwrap()
-            .with_timezone(&Utc)
+    fn at(date: &str) -> Timestamp {
+        date.parse().unwrap()
     }
 
     const GRACE: i64 = crate::constants::bracket::VISIBILITY_GRACE_DAYS;

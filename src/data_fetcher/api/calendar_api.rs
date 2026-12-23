@@ -60,7 +60,9 @@ pub async fn fetch_season_calendar(
 mod tests {
     use super::*;
     use crate::data_fetcher::models::ScheduleApiGame;
-    use chrono::NaiveDate;
+    use crate::local_time;
+    use jiff::Timestamp;
+    use jiff::civil::Date;
     use serial_test::serial;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -96,11 +98,9 @@ mod tests {
 
     /// The local date of a game starting at `start`, as the calendar groups
     /// it. Taken from the host's time zone, so the tests pass in any zone.
-    fn local_date(start: &str) -> NaiveDate {
-        chrono::DateTime::parse_from_rfc3339(start)
-            .unwrap()
-            .with_timezone(&chrono::Local)
-            .date_naive()
+    fn local_date(start: &str) -> Date {
+        let start: Timestamp = start.parse().unwrap();
+        start.to_zoned_datetime(local_time::zone()).date()
     }
 
     #[tokio::test]

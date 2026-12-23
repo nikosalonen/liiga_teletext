@@ -35,6 +35,7 @@ pub mod config;
 pub mod constants;
 pub mod data_fetcher;
 pub mod error;
+pub mod local_time;
 pub mod teletext_ui;
 pub mod testing_utils;
 pub mod timezone_check;

@@ -800,8 +800,8 @@ pub(super) async fn fetch_historical_games(
     // at July like the calendar (page 224) does. `parse_date_and_season`
     // splits at September and would look for them a season too early.
     let (_, month, september_season) = parse_date_and_season(date);
-    let season = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-        .map_or(september_season, season_for_date);
+    let season =
+        jiff::civil::Date::strptime("%Y-%m-%d", date).map_or(september_season, season_for_date);
 
     // Determine which tournaments to check based on the month
     let tournaments = historical_tournaments_for_month(month);

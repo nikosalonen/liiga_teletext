@@ -3,8 +3,10 @@
 use crate::config::Config;
 use crate::data_fetcher::models::{ScheduleApiGame, ScheduleResponse};
 use crate::error::AppError;
-use chrono::{Datelike, Utc};
 use futures;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use reqwest::Client;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -203,7 +205,7 @@ fn month_of_date(date: &str) -> u32 {
     date.split('-')
         .nth(1)
         .and_then(|month| month.parse().ok())
-        .unwrap_or_else(|| Utc::now().month())
+        .unwrap_or_else(|| Timestamp::now().to_zoned_datetime(TimeZone::UTC).month() as u32)
 }
 
 /// Fetches games from all relevant tournaments for a given season
@@ -546,8 +548,8 @@ pub async fn determine_active_tournaments(
         // If no games but has a future nextGameDate, use this tournament
         if let Some(next_date) = &response.next_game_date {
             if let (Ok(next_parsed), Ok(current_parsed)) = (
-                chrono::NaiveDate::parse_from_str(next_date, "%Y-%m-%d"),
-                chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d"),
+                Date::strptime("%Y-%m-%d", next_date),
+                Date::strptime("%Y-%m-%d", date),
             ) {
                 if next_parsed >= current_parsed {
                     info!(

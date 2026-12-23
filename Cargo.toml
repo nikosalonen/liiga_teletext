@@ -24,7 +24,10 @@ name = "liiga_teletext"
 path = "src/lib.rs"
 
 [dependencies]
-chrono = "0.4.40"
+# tzdb-bundle-always: a copy of the time zone database (about 260 KB in the
+# binary), for systems without /usr/share/zoneinfo such as small containers.
+# The system's own copy still comes first.
+jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
 crossterm = "0.29.0"
 # gzip: the Liiga API compresses only when asked. The season schedule drops
 # from about 440 KB to 23 KB.

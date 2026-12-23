@@ -4,6 +4,7 @@
 //! It handles user input, screen updates, page creation, and the main application flow.
 
 use crate::error::AppError;
+use crate::local_time;
 use std::time::Duration;
 
 // Import utilities from sibling modules
@@ -49,7 +50,7 @@ pub async fn run_interactive_ui(
     let mut last_refresh_date: Option<String> = None;
 
     // Track the displayed header clock so it refreshes when the minute changes
-    let mut last_clock_minute = chrono::Local::now().format("%H:%M").to_string();
+    let mut last_clock_minute = local_time::now().strftime("%H:%M").to_string();
 
     loop {
         // Process pending resize events after debounce period
@@ -62,7 +63,7 @@ pub async fn run_interactive_ui(
         }
 
         // Re-render when the header clock minute changes
-        let clock_minute = chrono::Local::now().format("%H:%M").to_string();
+        let clock_minute = local_time::now().strftime("%H:%M").to_string();
         if clock_minute != last_clock_minute {
             last_clock_minute = clock_minute;
             state.request_render();

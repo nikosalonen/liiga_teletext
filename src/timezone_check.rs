@@ -1,31 +1,33 @@
-//! Startup check for the timezone that `chrono::Local` actually resolved to.
+//! Startup check that game times are shown in the machine's time zone.
 //!
-//! `chrono` resolves the local zone by trying `TZ`, then `/etc/localtime`, then
-//! the system zone name — and ends that chain with `unwrap_or_else(TimeZone::utc)`
-//! (see `chrono`'s `offset::local::unix`). When every step fails it hands back
-//! UTC with no error of any kind.
+//! Every game time on screen goes through
+//! [`format_time`](crate::data_fetcher::processors::format_time), which uses
+//! [`local_time::zone`](crate::local_time::zone). `jiff` resolves that zone
+//! from `TZ`, or from `/etc/localtime` when `TZ` isn't set. Two things can
+//! turn it into UTC, which shifts the whole page by the local UTC offset with
+//! nothing to indicate it: an 18.30 game renders as 15.30 and looks perfectly
+//! plausible.
 //!
-//! That matters here because every game time on screen goes through
-//! [`format_time`](crate::data_fetcher::processors::format_time), which converts
-//! via `chrono::Local`. A silent fallback therefore shifts the entire page by the
-//! local UTC offset with nothing to indicate anything went wrong — an 18.30 game
-//! renders as 15.30 and looks perfectly plausible.
-//!
-//! We cannot repair the offset without bundling our own copy of the timezone
-//! database, so this module only reports the problem.
+//! - `TZ` is set to UTC, or to an empty value, on a machine that is configured
+//!   for another zone. `jiff` obeys `TZ`, so this is not an error to it.
+//! - The machine's zone data can't be read. `TimeZone::try_system()` returns an
+//!   error then, and `local_time::zone` falls back to UTC. This is rare: `jiff`
+//!   looks the zone up by name in the system's time zone database, or in the
+//!   binary's own copy when the system has no database at all, and if that
+//!   fails it reads `/etc/localtime` itself.
 //!
 //! # Reading the machine's zone without going through `TZ`
 //!
 //! The comparison only works against a source of truth that `TZ` cannot move.
-//! `iana_time_zone::get_timezone()` is *not* one: it honours `TZ`, so with
-//! `TZ=UTC` on a Helsinki machine it reports `GMT` and the discrepancy vanishes
-//! before we can see it. The `/etc/localtime` symlink is unaffected by `TZ` and
-//! still names the configured zone, so that is what we read.
+//! The `/etc/localtime` symlink names the configured zone whatever `TZ` says,
+//! and it does so even when that zone's data can't be read. `jiff` can also
+//! look past `TZ` (`TimeZone::try_system_with_tz_env(None)`), but it gives no
+//! name for a zone it couldn't load.
 
-/// Where the timezone database lives on the Unix systems `chrono` supports.
-/// Matches `chrono`'s own `TZDB_LOCATION`.
 #[cfg(unix)]
-const TZDB_DIR: &str = "/usr/share/zoneinfo";
+use crate::local_time;
+#[cfg(unix)]
+use jiff::tz::TimeZone;
 
 /// Marks the start of the zone name inside a `/etc/localtime` symlink target,
 /// e.g. `/var/db/timezone/zoneinfo/Europe/Helsinki` on macOS.
@@ -37,15 +39,15 @@ const ZONEINFO_MARKER: &str = "/zoneinfo/";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TimezoneProblem {
     /// `TZ` resolves to UTC and overrides the machine's configured zone. Covers
-    /// both an explicit `TZ=UTC` and an empty `TZ`, which POSIX also defines as
-    /// UTC and which usually comes from a shell or wrapper exporting a variable
-    /// that was never assigned.
+    /// both an explicit `TZ=UTC` and an empty `TZ`, which `jiff` reads as UTC,
+    /// as most Unix tools do, and which usually comes from a shell or wrapper
+    /// exporting a variable that was never assigned.
     TzEnvForcesUtc {
         tz_value: String,
         system_zone: String,
     },
-    /// No `TZ` was set and none of the zone data `chrono` looks for could be
-    /// read, so its resolution chain bottomed out at UTC.
+    /// No `TZ` was set and `jiff` found no data for the machine's zone, so
+    /// times fell back to UTC.
     ZoneDataUnreadable { system_zone: String },
 }
 
@@ -83,22 +85,18 @@ impl TimezoneProblem {
 /// Returns `None` when everything is fine, or when the situation is merely
 /// suspicious rather than demonstrably wrong.
 ///
-/// Only meaningful on Unix: on Windows `chrono` reads the zone through the Win32
-/// API and has no `/etc/localtime` fallback chain to fail, so the check is a
-/// no-op there.
+/// Only meaningful on Unix: Windows has no `/etc/localtime` to compare with, and
+/// `local_time::zone` ignores `TZ` there, so the check is a no-op.
 #[cfg(unix)]
 pub fn check() -> Option<TimezoneProblem> {
-    use chrono::{Local, Offset};
-
-    let local_offset_seconds = Local::now().offset().fix().local_minus_utc();
     let tz_env = std::env::var("TZ").ok();
     let system_zone = configured_system_zone();
 
     diagnose(
-        local_offset_seconds,
+        local_time::now().offset().seconds(),
         tz_env.as_deref(),
         system_zone.as_deref(),
-        zone_data_readable(system_zone.as_deref()),
+        TimeZone::try_system().is_ok(),
     )
 }
 
@@ -111,9 +109,7 @@ pub fn check() -> Option<TimezoneProblem> {
 /// symlink so that `TZ` cannot influence the answer.
 ///
 /// Returns `None` when `/etc/localtime` is a plain copy of the zone file rather
-/// than a symlink, which carries no zone name. Falling back to
-/// `iana_time_zone` there would reintroduce the `TZ` sensitivity this function
-/// exists to avoid.
+/// than a symlink, which carries no zone name.
 #[cfg(unix)]
 fn configured_system_zone() -> Option<String> {
     let target = std::fs::read_link("/etc/localtime").ok()?;
@@ -130,22 +126,6 @@ fn zone_name_from_link_target(target: &str) -> Option<String> {
         return None;
     }
     Some(name.to_string())
-}
-
-/// Whether any of the zone data `chrono` consults can actually be opened.
-#[cfg(unix)]
-fn zone_data_readable(system_zone: Option<&str>) -> bool {
-    if std::fs::File::open("/etc/localtime").is_ok() {
-        return true;
-    }
-    // Reject anything that could climb out of the database directory; the name
-    // comes from the OS, but this is only ever an existence check.
-    match system_zone {
-        Some(zone) if !zone.contains("..") && !zone.starts_with('/') => {
-            std::fs::File::open(format!("{TZDB_DIR}/{zone}")).is_ok()
-        }
-        _ => false,
-    }
 }
 
 /// The decision itself, split out from environment access so it can be tested
@@ -226,7 +206,7 @@ mod tests {
         assert_eq!(
             diagnose(EEST, None, Some("Europe/Helsinki"), true),
             None,
-            "A non-zero offset means chrono resolved a real zone"
+            "A non-zero offset means a real zone was resolved"
         );
     }
 

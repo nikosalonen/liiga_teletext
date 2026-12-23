@@ -9,7 +9,6 @@ use crate::teletext_ui::TeletextPage;
 use crate::ui::format_date_for_display;
 use crate::ui::interactive::navigation_manager;
 use crate::version;
-use chrono::{Local, Utc};
 use crossterm::{execute, terminal::SetTitle};
 use std::io::{IsTerminal, stdout};
 
@@ -215,11 +214,7 @@ pub async fn handle_once_command(
             .with_ignore_height_limit(true)
             .with_compact_mode(args.compact)
             .with_wide_mode(args.wide);
-        // Use UTC internally, convert to local time for date formatting
-        let today = Utc::now()
-            .with_timezone(&Local)
-            .format("%Y-%m-%d")
-            .to_string();
+        let today = crate::local_time::today().to_string();
         if fetched_date == today {
             no_games_page.add_error_message("Ei otteluita tänään");
         } else {

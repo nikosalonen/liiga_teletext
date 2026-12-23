@@ -9,9 +9,11 @@
 use crate::data_fetcher::models::calendar::SeasonCalendar;
 use crate::data_fetcher::{fetch_liiga_data, is_historical_date};
 use crate::error::AppError;
+use crate::local_time;
 use crate::teletext_ui::TeletextPage;
-use chrono::{Datelike, Days, Local, Months, NaiveDate, Utc};
 use crossterm::event::{self, KeyCode, KeyEventKind, KeyModifiers};
+use jiff::civil::Date;
+use jiff::{ToSpan, ZonedDateTime};
 use std::time::{Duration, Instant};
 
 use super::state_manager::ViewMode;
@@ -33,7 +35,7 @@ pub(super) struct KeyEventParams<'a> {
     pub page_input: &'a mut String,
     pub last_page_input: &'a mut Instant,
     /// The day selected in the calendar view
-    pub calendar_cursor: &'a mut Option<NaiveDate>,
+    pub calendar_cursor: &'a mut Option<Date>,
     /// The season the calendar has fetched, if any
     pub calendar: Option<&'a SeasonCalendar>,
 }
@@ -70,18 +72,12 @@ fn is_date_navigation_key(key_event: &event::KeyEvent, is_left: bool) -> bool {
 fn get_target_date_for_navigation(current_date: &Option<String>) -> String {
     current_date.as_ref().cloned().unwrap_or_else(|| {
         // If no current date, use today/yesterday based on time
+        let today = local_time::today();
         if crate::data_fetcher::processors::should_show_todays_games() {
-            Utc::now()
-                .with_timezone(&Local)
-                .format("%Y-%m-%d")
-                .to_string()
+            today.to_string()
         } else {
-            let yesterday = Utc::now()
-                .with_timezone(&Local)
-                .date_naive()
-                .pred_opt()
-                .expect("Date underflow cannot happen");
-            yesterday.format("%Y-%m-%d").to_string()
+            let yesterday = today.yesterday().expect("Date underflow cannot happen");
+            yesterday.to_string()
         }
     })
 }
@@ -89,21 +85,21 @@ fn get_target_date_for_navigation(current_date: &Option<String>) -> String {
 /// Checks if a date would require historical/schedule endpoint (from previous season).
 /// This prevents navigation to very old games via arrow keys, but allows reasonable historical access.
 fn would_be_previous_season(date: &str) -> bool {
-    would_be_previous_season_at(date, Utc::now().with_timezone(&Local))
+    would_be_previous_season_at(date, &local_time::now())
 }
 
 /// [`would_be_previous_season`] with an injected "now" for testability.
-fn would_be_previous_season_at(date: &str, now: chrono::DateTime<Local>) -> bool {
+fn would_be_previous_season_at(date: &str, now: &ZonedDateTime) -> bool {
     let date_parts: Vec<&str> = date.split('-').collect();
     if date_parts.len() < 2 {
         return false;
     }
 
-    let date_year = date_parts[0].parse::<i32>().unwrap_or(now.year());
-    let date_month = date_parts[1].parse::<u32>().unwrap_or(now.month());
+    let current_year = i32::from(now.year());
+    let current_month = now.month() as u32;
 
-    let current_year = now.year();
-    let current_month = now.month();
+    let date_year = date_parts[0].parse::<i32>().unwrap_or(current_year);
+    let date_month = date_parts[1].parse::<u32>().unwrap_or(current_month);
 
     // Allow navigation within the past 2 years for reasonable historical access
     // This covers the current season and the previous season
@@ -173,11 +169,25 @@ where
     None
 }
 
+/// The 30 dates before `date`, nearest first.
+fn dates_before(date: Date) -> impl Iterator<Item = String> {
+    (1..=30)
+        .filter_map(move |days: i64| date.checked_sub(days.days()).ok())
+        .map(|date| date.to_string())
+}
+
+/// The 60 dates after `date`, nearest first.
+fn dates_after(date: Date) -> impl Iterator<Item = String> {
+    (1..=60)
+        .filter_map(move |days: i64| date.checked_add(days.days()).ok())
+        .map(|date| date.to_string())
+}
+
 /// Finds the previous date with games by checking dates going backwards.
 /// Returns None if no games are found within the current season or a reasonable time range.
 /// Prevents navigation to previous season games for better UX.
 async fn find_previous_date_with_games(current_date: &str) -> Option<String> {
-    let current_parsed = match NaiveDate::parse_from_str(current_date, "%Y-%m-%d") {
+    let current_parsed = match Date::strptime("%Y-%m-%d", current_date) {
         Ok(date) => date,
         Err(_) => return None,
     };
@@ -217,22 +227,16 @@ async fn find_previous_date_with_games(current_date: &str) -> Option<String> {
 
     // Search up to 30 days in the past, stopping at the previous season
     // boundary and giving up once the time budget is spent.
-    let candidates = (1..=30)
-        .filter_map(|days_back| {
-            current_parsed
-                .checked_sub_days(chrono::Days::new(days_back))
-                .map(|d| d.format("%Y-%m-%d").to_string())
-        })
-        .take_while(|date_string| {
-            let previous_season = would_be_previous_season(date_string);
-            if previous_season {
-                tracing::info!(
-                    "Reached previous season boundary at {}, stopping navigation (use -d flag for historical games)",
-                    date_string
-                );
-            }
-            !previous_season
-        });
+    let candidates = dates_before(current_parsed).take_while(|date_string| {
+        let previous_season = would_be_previous_season(date_string);
+        if previous_season {
+            tracing::info!(
+                "Reached previous season boundary at {}, stopping navigation (use -d flag for historical games)",
+                date_string
+            );
+        }
+        !previous_season
+    });
 
     let result = search_dates_with_budget(
         candidates,
@@ -318,7 +322,7 @@ fn forward_search_hit(requested: &str, fetched: &str) -> Option<String> {
 /// Finds the next date with games by checking dates going forwards.
 /// Returns None if no games are found within a reasonable time range.
 async fn find_next_date_with_games(current_date: &str) -> Option<String> {
-    let current_parsed = match NaiveDate::parse_from_str(current_date, "%Y-%m-%d") {
+    let current_parsed = match Date::strptime("%Y-%m-%d", current_date) {
         Ok(date) => date,
         Err(_) => return None,
     };
@@ -360,14 +364,8 @@ async fn find_next_date_with_games(current_date: &str) -> Option<String> {
 
     // Search up to 60 days in the future (handles off-season periods),
     // giving up once the time budget is spent.
-    let candidates = (1..=60).filter_map(|days_ahead| {
-        current_parsed
-            .checked_add_days(chrono::Days::new(days_ahead))
-            .map(|d| d.format("%Y-%m-%d").to_string())
-    });
-
     let result = search_dates_with_budget(
-        candidates,
+        dates_after(current_parsed),
         remaining_budget(),
         probe_timeout,
         |date_string, timeout| probe_date(date_string, timeout, forward_search_hit),
@@ -498,8 +496,8 @@ fn open_calendar(params: &mut KeyEventParams<'_>) {
     let cursor = params
         .current_date
         .as_deref()
-        .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
-        .unwrap_or_else(|| Local::now().date_naive());
+        .and_then(|date| Date::strptime("%Y-%m-%d", date).ok())
+        .unwrap_or_else(local_time::today);
 
     remember_view(params);
     *params.calendar_cursor = Some(cursor);
@@ -511,9 +509,9 @@ fn open_calendar(params: &mut KeyEventParams<'_>) {
 
 /// Leaves the calendar for the games page of `date`, or of the date already
 /// on screen when `date` is `None`.
-fn close_calendar(params: &mut KeyEventParams<'_>, date: Option<NaiveDate>) {
+fn close_calendar(params: &mut KeyEventParams<'_>, date: Option<Date>) {
     let new_date = date
-        .map(|day| day.format("%Y-%m-%d").to_string())
+        .map(|day| day.to_string())
         .filter(|day| params.current_date.as_deref() != Some(day.as_str()));
     match new_date {
         Some(day) => {
@@ -543,13 +541,13 @@ fn handle_calendar_key(params: &mut KeyEventParams<'_>) -> bool {
     };
     let shift = params.key_event.modifiers.contains(KeyModifiers::SHIFT);
     let new_cursor = match params.key_event.code {
-        KeyCode::Left if shift => cursor.checked_sub_months(Months::new(1)),
-        KeyCode::Right if shift => cursor.checked_add_months(Months::new(1)),
-        KeyCode::Left => cursor.pred_opt(),
-        KeyCode::Right => cursor.succ_opt(),
-        KeyCode::Up => cursor.checked_sub_days(Days::new(7)),
-        KeyCode::Down => cursor.checked_add_days(Days::new(7)),
-        KeyCode::Char('t') => Some(Local::now().date_naive()),
+        KeyCode::Left if shift => cursor.checked_sub(1.month()),
+        KeyCode::Right if shift => cursor.checked_add(1.month()),
+        KeyCode::Left => cursor.yesterday(),
+        KeyCode::Right => cursor.tomorrow(),
+        KeyCode::Up => cursor.checked_sub(1.week()),
+        KeyCode::Down => cursor.checked_add(1.week()),
+        KeyCode::Char('t') => Ok(local_time::today()),
         KeyCode::Enter => {
             // A day without games has nothing to open
             if params
@@ -566,7 +564,7 @@ fn handle_calendar_key(params: &mut KeyEventParams<'_>) -> bool {
         }
         _ => return false,
     };
-    if let Some(day) = new_cursor {
+    if let Ok(day) = new_cursor {
         *params.calendar_cursor = Some(day);
     }
     true
@@ -784,13 +782,12 @@ mod tests {
     use super::*;
     use serial_test::serial;
 
-    fn local_datetime(date: &str) -> chrono::DateTime<Local> {
-        use chrono::TimeZone;
-        let naive = NaiveDate::parse_from_str(date, "%Y-%m-%d")
+    /// Noon on `date`.
+    fn local_datetime(date: &str) -> ZonedDateTime {
+        day(date)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(local_time::zone())
             .unwrap()
-            .and_hms_opt(12, 0, 0)
-            .unwrap();
-        Local.from_local_datetime(&naive).unwrap()
     }
 
     #[test]
@@ -800,7 +797,7 @@ mod tests {
         // the regular season must stay allowed.
         for now in ["2026-09-15", "2026-10-15", "2026-12-15"] {
             assert!(
-                !would_be_previous_season_at("2026-08-20", local_datetime(now)),
+                !would_be_previous_season_at("2026-08-20", &local_datetime(now)),
                 "August practice games should be reachable from {now}"
             );
         }
@@ -812,11 +809,11 @@ mod tests {
         // season they count as the previous season's territory
         assert!(would_be_previous_season_at(
             "2026-07-10",
-            local_datetime("2026-09-15")
+            &local_datetime("2026-09-15")
         ));
         assert!(would_be_previous_season_at(
             "2026-06-10",
-            local_datetime("2026-11-15")
+            &local_datetime("2026-11-15")
         ));
     }
 
@@ -826,13 +823,13 @@ mod tests {
         // one once the new season has started
         assert!(would_be_previous_season_at(
             "2025-08-20",
-            local_datetime("2026-10-15")
+            &local_datetime("2026-10-15")
         ));
         // ...but while the current season is still running (before September),
         // the previous year's August preseason opened this same season
         assert!(!would_be_previous_season_at(
             "2026-08-20",
-            local_datetime("2027-02-15")
+            &local_datetime("2027-02-15")
         ));
     }
 
@@ -840,7 +837,7 @@ mod tests {
     fn test_dates_older_than_two_years_are_previous_season() {
         assert!(would_be_previous_season_at(
             "2024-05-01",
-            local_datetime("2026-08-14")
+            &local_datetime("2026-08-14")
         ));
     }
 
@@ -848,11 +845,11 @@ mod tests {
     fn test_malformed_date_is_not_previous_season() {
         assert!(!would_be_previous_season_at(
             "not-a-date",
-            local_datetime("2026-08-14")
+            &local_datetime("2026-08-14")
         ));
         assert!(!would_be_previous_season_at(
             "2026",
-            local_datetime("2026-08-14")
+            &local_datetime("2026-08-14")
         ));
     }
 
@@ -903,6 +900,17 @@ mod tests {
     #[test]
     fn test_forward_search_hit_rejects_earlier_date() {
         assert_eq!(forward_search_hit("2026-08-08", "2026-08-05"), None);
+    }
+
+    #[test]
+    fn test_date_search_goes_the_right_way_day_by_day() {
+        let before: Vec<_> = dates_before(day("2027-01-02")).collect();
+        assert_eq!(before[..3], ["2027-01-01", "2026-12-31", "2026-12-30"]);
+        assert_eq!(before.last().unwrap(), "2026-12-03");
+
+        let after: Vec<_> = dates_after(day("2026-12-30")).collect();
+        assert_eq!(after[..3], ["2026-12-31", "2027-01-01", "2027-01-02"]);
+        assert_eq!(after.last().unwrap(), "2027-02-28");
     }
 
     #[tokio::test]
@@ -959,7 +967,7 @@ mod tests {
         has_bracket_data: bool,
         page_input: String,
         last_page_input: Instant,
-        calendar_cursor: Option<NaiveDate>,
+        calendar_cursor: Option<Date>,
         calendar: Option<SeasonCalendar>,
     }
 
@@ -1014,7 +1022,7 @@ mod tests {
             state.calendar = Some(SeasonCalendar::from_schedule_in(
                 2027,
                 &games,
-                &chrono::FixedOffset::east_opt(7200).unwrap(),
+                &jiff::tz::TimeZone::fixed(jiff::tz::offset(2)),
             ));
             state
         }
@@ -1058,8 +1066,8 @@ mod tests {
         }
     }
 
-    fn day(text: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    fn day(text: &str) -> Date {
+        text.parse().unwrap()
     }
 
     #[tokio::test]
@@ -1251,7 +1259,7 @@ mod tests {
         state.press(KeyCode::Left, KeyModifiers::NONE).await;
         assert_eq!(state.calendar_cursor, Some(day("2026-06-30")));
         state.press(KeyCode::Char('t'), KeyModifiers::NONE).await;
-        assert_eq!(state.calendar_cursor, Some(Local::now().date_naive()));
+        assert_eq!(state.calendar_cursor, Some(local_time::today()));
 
         assert_eq!(state.current_view, ViewMode::Calendar);
         assert_eq!(
