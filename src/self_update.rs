@@ -134,8 +134,12 @@ const RELEASES_PAGE: &str = "https://github.com/nikosalonen/liiga_teletext/relea
 /// HTTP client for release downloads. The binary is several MB, so there is no
 /// limit on the whole request: a slow but steady download keeps going. A
 /// connect timeout and a per-read timeout still fail a stalled one.
+///
+/// No gzip: the checksum covers the bytes as they arrive, and a decoding error
+/// would pass for a network failure (see `unavailable_or_error`).
 pub fn download_client() -> Result<reqwest::Client, AppError> {
     Ok(reqwest::Client::builder()
+        .no_gzip()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
         .user_agent(concat!(
@@ -733,6 +737,28 @@ mod tests {
             .err()
             .expect("a bad checksum file must be an error, not Unavailable");
         assert!(err.to_string().contains(".sha256"), "{err}");
+        assert_eq!(files_in(dir.path()), 0);
+    }
+
+    /// A decoding error carries no HTTP status, so it would look like GitHub
+    /// being unreachable and allow the `cargo install` fallback.
+    #[tokio::test]
+    async fn damaged_gzip_checksum_stops_the_update() {
+        let server = release_server(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .set_body_string("not gzip"),
+            ResponseTemplate::new(200),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+
+        let result = try_prebuilt_from(&server, dir.path()).await;
+
+        assert!(
+            matches!(result, Err(AppError::SelfUpdate(_))),
+            "a damaged checksum file must stop the update"
+        );
         assert_eq!(files_in(dir.path()), 0);
     }
 
