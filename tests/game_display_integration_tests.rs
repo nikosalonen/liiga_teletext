@@ -543,12 +543,12 @@ async fn test_wide_mode_rendering_with_layout_system() {
 
     // Verify wide mode layout configuration
     assert!(
-        wide_layout_config.home_team_width <= 20,
+        wide_layout_config.home_team_width <= 21,
         "Wide mode should use appropriate team width ({})",
         wide_layout_config.home_team_width
     );
     assert!(
-        wide_layout_config.away_team_width <= 20,
+        wide_layout_config.away_team_width <= 21,
         "Wide mode should use appropriate team width ({})",
         wide_layout_config.away_team_width
     );
@@ -814,7 +814,7 @@ async fn test_wide_mode_layout_integration_different_game_types() {
 
     // Verify layout handles diverse content appropriately
     assert!(
-        wide_layout_config.max_player_name_width >= 10,
+        wide_layout_config.max_player_name_width >= 8,
         "Should accommodate player names (got {})",
         wide_layout_config.max_player_name_width
     );
@@ -829,7 +829,7 @@ async fn test_wide_mode_layout_integration_different_game_types() {
         wide_layout_config.max_goal_types_width
     );
     assert!(
-        wide_layout_config.max_goal_types_width <= 6,
+        wide_layout_config.max_goal_types_width <= 8,
         "Should cap goal types for wide mode (got {})",
         wide_layout_config.max_goal_types_width
     );

@@ -180,14 +180,17 @@ impl ColumnLayoutManager {
         config
     }
 
-    /// Calculates layout configuration optimized for wide mode columns
-    /// Maintains proportional spacing while adapting to reduced column width
+    /// Calculates the layout of one 60-column half in wide mode
+    ///
+    /// The columns are fixed: home team 1-21, separator 22-24, away team
+    /// 25-45, score 47-53 and clock 55-59. Only the scorer name and goal type
+    /// widths follow the content.
     ///
     /// # Arguments
     /// * `games` - Slice of game data to analyze for content requirements
     ///
     /// # Returns
-    /// * `LayoutConfig` - Layout configuration adapted for wide mode column constraints
+    /// * `LayoutConfig` - Layout configuration for a wide mode column
     pub fn calculate_wide_mode_layout(&self, games: &[GameData]) -> LayoutConfig {
         tracing::debug!(
             "Starting wide mode layout calculation for {} games with column width {}",
@@ -206,113 +209,37 @@ impl ColumnLayoutManager {
             );
         }
 
-        let mut config = LayoutConfig::default();
-
-        // Analyze content to determine space requirements using sanitized game data
         let content_analysis = self.analyze_content(&sanitized_games);
 
-        tracing::debug!(
-            "Wide mode content analysis: max_player_name_width={}, max_goal_types_width={}",
-            content_analysis.max_player_name_width,
-            content_analysis.max_goal_types_width
+        let mut config = LayoutConfig {
+            home_team_width: 21,
+            separator_width: 3,
+            away_team_width: 21,
+            score_column: 47,
+            clock_column: 55,
+            max_goal_types_width: content_analysis.max_goal_types_width,
+            ..LayoutConfig::default()
+        };
+
+        // A scorer line is the minute (2), a space, the name, the play icon,
+        // a space and the goal types. It has to fit under the team name.
+        config.max_player_name_width = content_analysis.max_player_name_width.min(15).min(
+            config
+                .home_team_width
+                .saturating_sub(5 + config.max_goal_types_width),
         );
 
-        // Wide mode columns are narrower, so we need to be more conservative with spacing
-        // Typical wide mode column width is around 60-64 characters
-        let is_narrow_column = self.terminal_width <= 70;
-
-        if is_narrow_column {
-            // Adjust team widths for narrow wide mode columns
-            config.home_team_width = 18; // Slightly reduced from 20
-            config.away_team_width = 18; // Slightly reduced from 20
-            config.separator_width = 3; // Reduced separator for narrow terminals
-
-            tracing::debug!(
-                "Using narrow column layout for wide mode: home_team_width={}, away_team_width={}",
-                config.home_team_width,
-                config.away_team_width
-            );
-        } else {
-            tracing::debug!(
-                "Using standard column layout for wide mode: home_team_width={}, away_team_width={}",
-                config.home_team_width,
-                config.away_team_width
-            );
-        }
-
-        // Calculate available width for dynamic content in wide mode
-        let fixed_width = self.content_margin
+        config.play_icon_column = self.content_margin
             + config.home_team_width
             + config.separator_width
-            + config.away_team_width;
-        let available_dynamic_width = self.terminal_width.saturating_sub(fixed_width + 8); // Reserve 8 chars for time/score (reduced from 10)
-
-        // Update config with analyzed content requirements, but be more conservative
-        let original_player_width = content_analysis.max_player_name_width;
-        let original_goal_types_width = content_analysis.max_goal_types_width;
-
-        config.max_player_name_width = content_analysis.max_player_name_width.min(15); // Cap at 15 for wide mode
-        config.max_goal_types_width = content_analysis.max_goal_types_width.min(6); // Cap at 6 for wide mode
-
-        if original_player_width > config.max_player_name_width {
-            tracing::debug!(
-                "Capping player name width for wide mode: {} -> {}",
-                original_player_width,
-                config.max_player_name_width
-            );
-        }
-
-        if original_goal_types_width > config.max_goal_types_width {
-            tracing::debug!(
-                "Capping goal types width for wide mode: {} -> {}",
-                original_goal_types_width,
-                config.max_goal_types_width
-            );
-        }
-
-        // Calculate play icon column position for wide mode
-        let home_content_end = self.content_margin
-            + config.home_team_width
-            + config.separator_width
-            + config.away_team_width;
-        config.play_icon_column = home_content_end + 1; // Reduced buffer for wide mode
-
-        // Adjust score and clock columns for wide mode constraints
-        if available_dynamic_width >= 15 {
-            // Position score column closer to teams, clock column further right for alignment
-            config.score_column = config.play_icon_column
-                + config.max_player_name_width
-                + config.max_goal_types_width
-                + 1;
-            config.clock_column = config.score_column + 7; // More space between score and clock for alignment
-
-            tracing::debug!(
-                "Wide mode optimal layout: play_icon_column={}, score_column={}, clock_column={}",
-                config.play_icon_column,
-                config.score_column,
-                config.clock_column
-            );
-        } else {
-            // Fallback for very narrow wide mode columns
-            config.score_column = self.terminal_width.saturating_sub(15); // Move score further left
-            config.clock_column = self.terminal_width.saturating_sub(6);
-
-            tracing::warn!(
-                "Very narrow wide mode column (available_dynamic_width={}). Using fallback positioning: score_column={}, clock_column={}",
-                available_dynamic_width,
-                config.score_column,
-                config.clock_column
-            );
-        }
+            + config.away_team_width
+            + 1;
 
         tracing::debug!(
-            "Final wide mode layout: column_width={}, max_player_name_width={}, max_goal_types_width={}, play_icon_column={}, score_column={}, clock_column={}",
+            "Final wide mode layout: column_width={}, max_player_name_width={}, max_goal_types_width={}",
             self.terminal_width,
             config.max_player_name_width,
-            config.max_goal_types_width,
-            config.play_icon_column,
-            config.score_column,
-            config.clock_column
+            config.max_goal_types_width
         );
 
         config
@@ -891,9 +818,8 @@ mod tests {
         let games = vec![create_test_game_data("HIFK", "TPS", goal_events)];
         let layout = manager.calculate_wide_mode_layout(&games);
 
-        // Should use reduced team widths for narrow wide mode columns
-        assert_eq!(layout.home_team_width, 18);
-        assert_eq!(layout.away_team_width, 18);
+        assert_eq!(layout.home_team_width, 21);
+        assert_eq!(layout.away_team_width, 21);
         assert_eq!(layout.separator_width, 3);
     }
 
@@ -928,38 +854,14 @@ mod tests {
         let games = vec![create_test_game_data("HIFK", "TPS", goal_events)];
         let layout = manager.calculate_wide_mode_layout(&games);
 
-        // Should use normal team widths for wider columns
-        assert_eq!(layout.home_team_width, 20);
-        assert_eq!(layout.away_team_width, 20);
-        assert_eq!(layout.separator_width, 5);
+        // The team columns don't follow the column width
+        assert_eq!(layout.home_team_width, 21);
+        assert_eq!(layout.away_team_width, 21);
+        assert_eq!(layout.separator_width, 3);
 
         // Should still cap content widths for wide mode
         assert!(layout.max_player_name_width <= 15);
-        assert!(layout.max_goal_types_width <= 6);
-    }
-
-    #[test]
-    fn test_wide_mode_layout_proportional_spacing() {
-        let narrow_manager = ColumnLayoutManager::new_for_wide_mode_column(60, 2);
-        let wide_manager = ColumnLayoutManager::new_for_wide_mode_column(80, 2);
-
-        let games = vec![create_test_game_data("HIFK", "TPS", vec![])];
-        let narrow_layout = narrow_manager.calculate_wide_mode_layout(&games);
-        let wide_layout = wide_manager.calculate_wide_mode_layout(&games);
-
-        // Narrow layout should have smaller team widths
-        assert!(narrow_layout.home_team_width <= wide_layout.home_team_width);
-        assert!(narrow_layout.away_team_width <= wide_layout.away_team_width);
-
-        // Both should maintain proportional spacing
-        let narrow_total_teams = narrow_layout.home_team_width
-            + narrow_layout.separator_width
-            + narrow_layout.away_team_width;
-        let wide_total_teams =
-            wide_layout.home_team_width + wide_layout.separator_width + wide_layout.away_team_width;
-
-        // Narrow layout should use less space for teams
-        assert!(narrow_total_teams <= wide_total_teams);
+        assert!(layout.max_goal_types_width <= 8);
     }
 
     #[test]

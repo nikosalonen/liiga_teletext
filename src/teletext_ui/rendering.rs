@@ -2,8 +2,10 @@
 
 use super::core::get_ansi_code;
 use super::core::{TeletextPage, TeletextRow};
-use super::game_display::{is_highlighted_goal, result_with_suffix, time_and_score_display};
-use super::layout::ansi;
+use super::game_display::{
+    format_team_series_indicator, is_highlighted_goal, result_with_suffix, time_and_score_display,
+};
+use super::layout::{IntelligentTruncator, ansi};
 use crate::data_fetcher::GoalEventData;
 use crate::teletext_ui::{CONTENT_MARGIN, ScoreType};
 use crate::ui::teletext::colors::*;
@@ -262,68 +264,65 @@ impl TeletextPage {
                         _ => text_fg_code,
                     };
 
-                    // Use proportional spacing within the column width
-                    let display_text = if !time_display.is_empty() && !score_display.is_empty() {
-                        // For ongoing games: show both time and score
-                        format!("{time_display} {score_display}")
-                    } else if !time_display.is_empty() {
-                        time_display
+                    // A scheduled game shows its start time where others show
+                    // the score, and only a live game has a clock as well
+                    let (clock, score) = if score_display.is_empty() {
+                        (String::new(), time_display)
                     } else {
-                        score_display
+                        (time_display, score_display)
                     };
 
-                    // Format with layout-based character positions for wide mode
-                    let mut line = String::new();
-
-                    // Use layout config for team widths in wide mode
-                    let home_text =
-                        truncate_team_name_gracefully(home_team, layout_config.home_team_width);
-                    line.push_str(&format!(
-                        "{home_text:<width$}",
-                        width = layout_config.home_team_width
-                    ));
-
-                    // Separator with layout-based width
-                    let separator = match layout_config.separator_width {
-                        3 => " - ",
-                        5 => "  -  ",
-                        7 => "   -   ",
-                        _ => "   -   ", // Fallback for different separator widths
+                    // The name and, in playoffs, the team's series dots, padded
+                    // to the team column
+                    let team_field = |name: &str, wins: Option<(u8, u8)>, width: usize| {
+                        let dots = wins
+                            .map(|(wins, req_wins)| format_team_series_indicator(wins, req_wins));
+                        let dots_width = dots.as_ref().map_or(0, |d| d.chars().count() + 1);
+                        let name =
+                            truncate_team_name_gracefully(name, width.saturating_sub(dots_width));
+                        let padding =
+                            " ".repeat(width.saturating_sub(name.chars().count() + dots_width));
+                        match dots {
+                            Some(dots) => format!(
+                                "{name} \x1b[38;5;{goal_type_fg_code}m{dots}\x1b[38;5;{text_fg_code}m{padding}"
+                            ),
+                            None => format!("{name}{padding}"),
+                        }
                     };
-                    line.push_str(separator);
-
-                    // Away team with layout-based width
-                    let away_text =
-                        truncate_team_name_gracefully(away_team, layout_config.away_team_width);
-                    line.push_str(&format!(
-                        "{away_text:<width$}",
-                        width = layout_config.away_team_width
-                    ));
-
-                    // Score section
-                    line.push_str(&format!(" \x1b[38;5;{result_color}m{display_text}\x1b[0m"));
-
-                    format!("\x1b[38;5;{text_fg_code}m{line}\x1b[0m")
-                };
-
-                // Add series win indicators for playoff games
-                if let Some(score) = series_score
-                    && score.req_wins > 1
-                {
-                    use super::game_display::format_team_series_indicator;
-                    let home_indicator =
-                        format_team_series_indicator(score.home_team_wins, score.req_wins);
-                    let away_indicator =
-                        format_team_series_indicator(score.away_team_wins, score.req_wins);
-                    let series_line = format!(
-                        "{team_score_line} \x1b[38;5;{goal_type_fg_code}m{home_indicator}  {away_indicator}\x1b[0m"
+                    let series = series_score.as_ref().filter(|score| score.req_wins > 1);
+                    let home_field = team_field(
+                        home_team,
+                        series.map(|s| (s.home_team_wins, s.req_wins)),
+                        layout_config.home_team_width,
                     );
-                    lines.push(series_line);
-                } else {
-                    lines.push(team_score_line);
-                }
+                    let away_field = team_field(
+                        away_team,
+                        series.map(|s| (s.away_team_wins, s.req_wins)),
+                        layout_config.away_team_width,
+                    );
 
-                // Goal events - position scorers under their respective teams like normal mode
+                    // Columns are 1-based and count from the start of the half
+                    let teams_width = layout_config.home_team_width
+                        + layout_config.separator_width
+                        + layout_config.away_team_width;
+                    let score_gap =
+                        " ".repeat(layout_config.score_column.saturating_sub(teams_width + 1));
+                    let score_and_clock = if clock.is_empty() {
+                        score
+                    } else {
+                        let score_width = layout_config
+                            .clock_column
+                            .saturating_sub(layout_config.score_column + 1);
+                        format!("{score:<score_width$} {clock}")
+                    };
+
+                    format!(
+                        "\x1b[38;5;{text_fg_code}m{home_field} - {away_field}{score_gap}\x1b[38;5;{result_color}m{score_and_clock}\x1b[0m"
+                    )
+                };
+                lines.push(team_score_line);
+
+                // Goal events - scorers start under their team names
                 // Limit goal scorers for performance (max 15 per team to prevent excessive rendering)
                 if !goal_events.is_empty() {
                     const MAX_SCORERS_PER_TEAM: usize = 15;
@@ -343,114 +342,60 @@ impl TeletextPage {
                     // Pre-allocate lines vector with estimated capacity
                     lines.reserve(max_scorers + 1);
 
-                    let scorer_color = |event: &GoalEventData, team_color: u8| {
-                        if is_highlighted_goal(event, *is_overtime, *is_shootout) {
+                    let name_width = layout_config.max_player_name_width;
+                    let goal_types_width = layout_config.max_goal_types_width;
+                    // The away scorers start where the away team name does
+                    let home_side_width =
+                        layout_config.home_team_width + layout_config.separator_width;
+
+                    // One scorer and the number of columns it takes
+                    let scorer_field = |event: &GoalEventData, team_color: u8| {
+                        let color = if is_highlighted_goal(event, *is_overtime, *is_shootout) {
                             winning_goal_fg_code
                         } else {
                             team_color
+                        };
+                        let minute = format!("{:2}", event.minute);
+                        let name = IntelligentTruncator::truncate_player_name(
+                            &event.scorer_name,
+                            name_width,
+                            Some(5),
+                        );
+                        // The ▶ icon in the team color. Its column stays empty
+                        // without a video link, so goal types stay aligned
+                        let icon = if self.shows_video_link(event) {
+                            format!("\x1b[38;5;{team_color}m▶\x1b[0m")
+                        } else {
+                            " ".to_string()
+                        };
+                        let goal_type = event.get_goal_type_display();
+                        let mut field =
+                            format!("\x1b[38;5;{color}m{minute} {name:<name_width$}\x1b[0m{icon}");
+                        // minute, space, name and icon
+                        let mut width =
+                            minute.chars().count() + 2 + name.chars().count().max(name_width);
+                        if !goal_type.is_empty() {
+                            field.push_str(&format!(
+                                " \x1b[38;5;{goal_type_fg_code}m{goal_type:<goal_types_width$}\x1b[0m"
+                            ));
+                            width += 1 + goal_type.chars().count().max(goal_types_width);
                         }
-                    };
-                    // The ▶ icon in the team color, or `None` without a video link
-                    let video_icon = |event: &GoalEventData, team_color: u8| {
-                        self.shows_video_link(event)
-                            .then(|| format!("\x1b[38;5;{team_color}m▶\x1b[0m"))
+                        (field, width)
                     };
 
                     for i in 0..max_scorers {
-                        let mut scorer_line = String::new();
+                        let (mut scorer_line, width) = home_scorers
+                            .get(i)
+                            .map(|event| scorer_field(event, home_scorer_fg_code))
+                            .unwrap_or_default();
 
-                        // Build home side using layout-based widths
-                        let home_side = if let Some(event) = home_scorers.get(i) {
-                            let scorer_color = scorer_color(event, home_scorer_fg_code);
-                            let goal_type = event.get_goal_type_display();
-
-                            // Use layout config for player name and goal type widths
-                            let player_name_width = layout_config.max_player_name_width;
-                            let goal_types_width = layout_config.max_goal_types_width;
-
-                            // Fixed-width fields (name, icon, goal types) keep the
-                            // away column aligned even when goal types differ per row
-                            let icon_field = video_icon(event, home_scorer_fg_code)
-                                .unwrap_or_else(|| " ".to_string());
-                            let goal_type_field = if goal_type.is_empty() {
-                                " ".repeat(goal_types_width)
-                            } else {
-                                format!(
-                                    "\x1b[38;5;{goal_type_fg_code}m{goal_type:<goal_types_width$}\x1b[0m"
-                                )
-                            };
-                            format!(
-                                " \x1b[38;5;{}m{:2} {:<width$}\x1b[0m{} {}",
-                                scorer_color,
-                                event.minute,
-                                event
-                                    .scorer_name
-                                    .chars()
-                                    .take(player_name_width)
-                                    .collect::<String>(),
-                                icon_field,
-                                goal_type_field,
-                                width = player_name_width
-                            )
-                        } else {
-                            // Match the fixed home-side width:
-                            // space + minute (2) + space + name + icon + space + goal types
-                            let total_width = 1
-                                + 2
-                                + 1
-                                + layout_config.max_player_name_width
-                                + 1
-                                + 1
-                                + layout_config.max_goal_types_width;
-                            " ".repeat(total_width)
-                        };
-
-                        scorer_line.push_str(&home_side);
-
-                        // Build away side using layout-based widths
                         if let Some(event) = away_scorers.get(i) {
-                            let scorer_color = scorer_color(event, away_scorer_fg_code);
-                            let goal_type = event.get_goal_type_display();
-                            let video_icon =
-                                video_icon(event, away_scorer_fg_code).unwrap_or_default();
-
-                            // Use layout config for away team positioning and spacing
-                            let away_start_spacing = layout_config.separator_width + 2; // Separator width plus some spacing
-                            let away_player_name_width =
-                                layout_config.max_player_name_width.min(15); // Cap for away side
-
-                            // Create base content with fixed-width player area
-                            let base_content = format!(
-                                "{:width$}\x1b[38;5;{}m{:2} {:<name_width$}\x1b[0m{}",
-                                "",
-                                scorer_color,
-                                event.minute,
-                                event
-                                    .scorer_name
-                                    .chars()
-                                    .take(away_player_name_width)
-                                    .collect::<String>(),
-                                video_icon,
-                                width = away_start_spacing,
-                                name_width = away_player_name_width
-                            );
-
-                            // Add goal type with consistent spacing
-                            let final_content = if !goal_type.is_empty() {
-                                format!(
-                                    "{} \x1b[38;5;{goal_type_fg_code}m{goal_type}\x1b[0m",
-                                    base_content
-                                )
-                            } else {
-                                base_content
-                            };
-
-                            scorer_line.push_str(&final_content);
+                            scorer_line
+                                .push_str(&" ".repeat(home_side_width.saturating_sub(width)));
+                            scorer_line.push_str(&scorer_field(event, away_scorer_fg_code).0);
                         }
 
-                        if !scorer_line.trim().is_empty() {
-                            lines.push(scorer_line);
-                        }
+                        lines.push(scorer_line);
                     }
                 }
 
@@ -503,6 +448,77 @@ pub fn truncate_team_name_gracefully(team_name: &str, max_length: usize) -> Stri
 #[cfg(test)]
 mod tests {
     use super::truncate_team_name_gracefully;
+    use crate::data_fetcher::GoalEventData;
+    use crate::data_fetcher::models::{GameData, PlayoffSeriesScore};
+    use crate::teletext_ui::layout::ColumnLayoutManager;
+    use crate::teletext_ui::{GameResultData, TeletextPage};
+    use crate::testing_utils::{TestDataBuilder, column_of, screen_rows};
+
+    /// The screen rows of `game` drawn in one 60-column half of wide mode.
+    fn wide_lines(game: &GameData) -> Vec<String> {
+        let layout = ColumnLayoutManager::new_for_wide_mode_column(60, 2)
+            .calculate_wide_mode_layout(std::slice::from_ref(game));
+        let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "RUNKOSARJA");
+        page.add_game_result(GameResultData::new(game));
+        screen_rows(&page.format_game_for_wide_column(&page.content_rows[0], &layout))
+    }
+
+    fn goal(scorer: &str, minute: i32, is_home_team: bool, types: &[&str]) -> GoalEventData {
+        let mut goal = TestDataBuilder::create_goal_event(scorer, minute, 1, 1, is_home_team);
+        goal.goal_types = types.iter().map(|t| t.to_string()).collect();
+        goal
+    }
+
+    #[test]
+    fn test_wide_scorers_start_under_their_team_names() {
+        let mut game = TestDataBuilder::create_basic_game("KalPa", "Tappara");
+        game.result = "2-3".to_string();
+        game.goal_events = vec![
+            goal("Koivu", 21, true, &[]),
+            goal("Virtanen", 29, false, &[]),
+        ];
+
+        let lines = wide_lines(&game);
+
+        assert_eq!(column_of(&lines[0], "KalPa"), Some(1));
+        assert_eq!(column_of(&lines[1], "21"), Some(1));
+        assert_eq!(column_of(&lines[0], "Tappara"), Some(25));
+        assert_eq!(column_of(&lines[1], "29"), Some(25));
+        assert_eq!(column_of(&lines[0], "2-3"), Some(47));
+    }
+
+    #[test]
+    fn test_wide_goal_types_stay_whole_next_to_long_names() {
+        let mut game = TestDataBuilder::create_basic_game("KalPa", "Tappara");
+        let types = ["YV", "AV", "TM"];
+        game.goal_events = vec![
+            goal("Abcdefghijklmnopqrst", 21, true, &types),
+            goal("Abcdefghijklmnopqrst", 29, false, &types),
+        ];
+
+        let lines = wide_lines(&game);
+
+        assert_eq!(lines[1].matches("YV AV TM").count(), 2);
+        assert_eq!(column_of(&lines[1], "29"), Some(25));
+    }
+
+    #[test]
+    fn test_wide_live_playoff_game_fits_its_half() {
+        let mut game = TestDataBuilder::create_live_game("KalPa", "Tappara", "2-1");
+        game.played_time = 1872;
+        game.series_score = Some(PlayoffSeriesScore {
+            home_team_wins: 2,
+            away_team_wins: 1,
+            req_wins: 4,
+        });
+
+        let lines = wide_lines(&game);
+
+        assert!(lines[0].starts_with("KalPa ●●○○"));
+        assert_eq!(column_of(&lines[0], "Tappara ●○○○"), Some(25));
+        assert_eq!(column_of(&lines[0], "31:12"), Some(55));
+        assert!(lines[0].trim_end().chars().count() <= 60);
+    }
 
     #[test]
     fn truncation_cuts_finnish_names_at_the_space() {
