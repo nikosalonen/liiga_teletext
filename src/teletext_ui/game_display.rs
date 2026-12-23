@@ -347,13 +347,16 @@ impl TeletextPage {
                 away_team,
                 layout_config.away_team_width,
             ));
+            // The layout leaves room for 5 characters. A clock of 100:00 or
+            // more moves left when it would wrap to the next row.
+            let clock_column = layout_config.clock_column.min(
+                (self.layout_width() as usize + 1).saturating_sub(time_display.chars().count()),
+            );
             // On narrow screens the score moves left so that it and its
             // suffix never touch the clock
-            let score_column = layout_config.score_column.min(
-                layout_config
-                    .clock_column
-                    .saturating_sub(score_display.chars().count() + 1),
-            );
+            let score_column = layout_config
+                .score_column
+                .min(clock_column.saturating_sub(score_display.chars().count() + 1));
             buffer.push_str(&ansi::text_at(
                 line,
                 score_column,
@@ -362,7 +365,7 @@ impl TeletextPage {
             ));
             buffer.push_str(&ansi::text_at(
                 line,
-                layout_config.clock_column,
+                clock_column,
                 text_fg_code,
                 &time_display,
             ));
@@ -1001,6 +1004,49 @@ mod tests {
         let mut goal = TestDataBuilder::create_goal_event(scorer, 12, 0, 1, false);
         goal.goal_types = goal_types.iter().map(|t| t.to_string()).collect();
         goal
+    }
+
+    #[test]
+    fn test_clock_past_100_minutes_stays_on_its_row() {
+        let mut game = TestDataBuilder::create_basic_game("Tappara", "HIFK");
+        game.score_type = ScoreType::Ongoing;
+        game.result = "3-2".to_string();
+        game.is_overtime = true;
+        game.played_time = 102 * 60 + 5;
+        game.play_off_phase = Some(1);
+        game.play_off_pair = Some(1);
+        game.play_off_req_wins = Some(4);
+        // A long scorer line pushes the clock column to the right edge
+        game.goal_events = vec![away_goal("Abcdefghijkl", &["YV", "IM"])];
+
+        for width in [64, 50, 44] {
+            let rows = render_at(std::slice::from_ref(&game), width);
+            let row = row_with(&rows, "Tappara");
+
+            // `screen_rows` doesn't wrap, so check the row ends on screen too
+            assert!(row.contains("102:05"), "{width}: {row:?}");
+            assert!(row.chars().count() <= width as usize, "{width}: {row:?}");
+            assert!(
+                rows.iter().all(|row| !row.starts_with('5')),
+                "{width}: {rows:#?}"
+            );
+            let score_end = column_of(row, "3-2 ja").unwrap() + "3-2 ja".len();
+            assert!(
+                column_of(row, "102:05").unwrap() > score_end,
+                "{width}: {row:?}"
+            );
+        }
+
+        // Where the longer clock fits, it stays in the clock column
+        let games = std::slice::from_ref(&game);
+        let clock_column = ColumnLayoutManager::new(80, CONTENT_MARGIN)
+            .calculate_layout(games)
+            .clock_column;
+        let rows = render_at(games, 80);
+        assert_eq!(
+            column_of(row_with(&rows, "Tappara"), "102:05"),
+            Some(clock_column)
+        );
     }
 
     #[test]
