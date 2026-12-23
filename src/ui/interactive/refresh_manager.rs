@@ -45,6 +45,13 @@ pub(super) fn calculate_min_refresh_interval(min_refresh_interval: Option<u64>) 
     Duration::from_secs(min_refresh_interval.unwrap_or(10))
 }
 
+/// Time from a failed refresh to its retry: the backoff, or the user's
+/// `--min-refresh-interval` when that is longer. The default minimum doesn't
+/// apply, or the short first backoffs would have no effect.
+pub(super) fn retry_wait(backoff: Duration, min_refresh_interval: Option<u64>) -> Duration {
+    backoff.max(Duration::from_secs(min_refresh_interval.unwrap_or(0)))
+}
+
 /// Parameters for auto-refresh checking
 pub(super) struct AutoRefreshParams<'a> {
     pub needs_refresh: bool,
@@ -65,14 +72,6 @@ pub(super) fn should_trigger_auto_refresh(params: AutoRefreshParams<'_>) -> bool
         return false;
     }
 
-    if params.last_auto_refresh.elapsed() < params.auto_refresh_interval {
-        return false;
-    }
-
-    if params.last_auto_refresh.elapsed() < params.min_interval_between_refreshes {
-        return false;
-    }
-
     if params.last_rate_limit_hit.elapsed() < params.rate_limit_backoff {
         return false;
     }
@@ -80,9 +79,18 @@ pub(super) fn should_trigger_auto_refresh(params: AutoRefreshParams<'_>) -> bool
     // A failed refresh keeps the last good games on screen. Retry it even when
     // those games are all scheduled for later, or for a historical date (whose
     // data never changes, but has not been fetched yet), or it would never run.
+    // Only the backoff above delays it, not the normal intervals below.
     if params.retry_pending {
         tracing::debug!("Auto-refresh triggered: retrying a failed refresh");
         return true;
+    }
+
+    if params.last_auto_refresh.elapsed() < params.auto_refresh_interval {
+        return false;
+    }
+
+    if params.last_auto_refresh.elapsed() < params.min_interval_between_refreshes {
+        return false;
     }
 
     // Don't auto-refresh for historical dates
@@ -196,6 +204,25 @@ mod tests {
         // for later, the retry must still run once the backoff has passed.
         let games = [game_later_today()];
         assert!(should_trigger_auto_refresh(params_for(&games, true)));
+    }
+
+    #[test]
+    fn failed_refresh_is_retried_before_the_normal_interval() {
+        // After a failed first load there is nothing on screen to look at, so
+        // the retry must not wait for the 60 s since the app started
+        for retry_pending in [true, false] {
+            let mut params = params_for(&[], retry_pending);
+            params.last_auto_refresh = Instant::now();
+            assert_eq!(should_trigger_auto_refresh(params), retry_pending);
+        }
+    }
+
+    #[test]
+    fn retry_respects_the_users_minimum_interval() {
+        let seconds = Duration::from_secs;
+        assert_eq!(retry_wait(seconds(2), None), seconds(2));
+        assert_eq!(retry_wait(seconds(2), Some(60)), seconds(60));
+        assert_eq!(retry_wait(seconds(8), Some(5)), seconds(8));
     }
 
     #[test]

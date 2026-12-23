@@ -26,7 +26,7 @@ use super::navigation_manager::{
     self, LoadingIndicatorConfig, PageCreationConfig, PageRestorationParams,
 };
 use super::refresh_manager::{
-    AutoRefreshParams, calculate_auto_refresh_interval, calculate_min_refresh_interval,
+    AutoRefreshParams, calculate_auto_refresh_interval, calculate_min_refresh_interval, retry_wait,
     should_trigger_auto_refresh,
 };
 use super::state_manager::{InteractiveState, ViewMode};
@@ -891,7 +891,10 @@ impl RefreshCoordinator {
                 auto_refresh_interval,
                 min_interval_between_refreshes,
                 last_rate_limit_hit: state.adaptive_polling.last_backoff_hit(),
-                rate_limit_backoff: state.adaptive_polling.retry_backoff(),
+                rate_limit_backoff: retry_wait(
+                    state.adaptive_polling.retry_backoff(),
+                    config.min_refresh_interval,
+                ),
                 retry_pending: !state.adaptive_polling.retry_backoff().is_zero(),
                 current_date: state.current_date(),
             })
