@@ -618,7 +618,8 @@ impl TeletextPage {
             let rows = if self.show_footer {
                 super::footer::calculate_footer_position(true, current_line, self.screen_height) + 1
             } else {
-                current_line
+                // The next free line stays unpainted for the shell prompt
+                current_line - 1
             };
             buffer.insert_str(0, &black_block(rows, width));
         }
@@ -798,6 +799,18 @@ mod tests {
         assert!(frame.contains("\x1b[7;1H\x1b[80X"));
         assert!(!frame.contains("\x1b[8;1H\x1b[80X"));
         assert!(!frame.contains("\x1b[0J"));
+    }
+
+    #[test]
+    fn test_once_frame_without_footer_ends_the_block_at_the_last_line() {
+        // Message on row 4; the shell prompt follows on row 5
+        let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA")
+            .with_ignore_height_limit(true)
+            .with_footer(false);
+        page.add_error_message("Ei otteluita");
+        let frame = page.build_frame(80).unwrap();
+        assert!(frame.contains("\x1b[4;1H\x1b[80X"));
+        assert!(!frame.contains("\x1b[5;1H\x1b[80X"));
     }
 
     #[test]
