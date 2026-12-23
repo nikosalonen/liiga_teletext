@@ -222,3 +222,70 @@ fn is_game_likely_live(game: &ScheduleGame) -> bool {
 
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_fetcher::models::GoalEvent;
+
+    fn minutes_from_now(minutes: i64) -> String {
+        (Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339()
+    }
+
+    /// A game that the API hasn't marked as started.
+    fn unstarted_game(start: String, game_time: i32) -> ScheduleGame {
+        serde_json::from_value(serde_json::json!({
+            "id": 1, "season": 2027, "start": start, "serie": "RUNKOSARJA",
+            "homeTeam": {"goals": 0}, "awayTeam": {"goals": 0},
+            "started": false, "ended": false, "gameTime": game_time
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn running_clock_means_live_only_around_the_scheduled_start() {
+        // A minute away from each edge, because the test's clock runs too
+        for (start_in_minutes, expected) in [
+            (16, ScoreType::Scheduled),
+            (14, ScoreType::Ongoing),
+            (-179, ScoreType::Ongoing),
+            (-181, ScoreType::Scheduled),
+        ] {
+            let game = unstarted_game(minutes_from_now(start_in_minutes), 60);
+            assert_eq!(
+                determine_game_status(&game).0,
+                expected,
+                "start in {start_in_minutes} minutes"
+            );
+        }
+        let unreadable_start = unstarted_game("2026-10-01 15:30".to_string(), 60);
+        assert_eq!(
+            determine_game_status(&unreadable_start).0,
+            ScoreType::Scheduled
+        );
+    }
+
+    #[test]
+    fn goal_in_the_last_five_minutes_means_live() {
+        for (goal_in_minutes, expected) in [
+            (1, ScoreType::Scheduled),
+            (-1, ScoreType::Ongoing),
+            (-4, ScoreType::Ongoing),
+            (-6, ScoreType::Scheduled),
+        ] {
+            let mut game = unstarted_game(minutes_from_now(0), 0);
+            let goal: GoalEvent = serde_json::from_value(serde_json::json!({
+                "scorerPlayerId": 1, "logTime": minutes_from_now(goal_in_minutes),
+                "gameTime": 60, "period": 1, "eventId": 1,
+                "homeTeamScore": 0, "awayTeamScore": 1
+            }))
+            .unwrap();
+            game.away_team.goal_events = vec![goal];
+            assert_eq!(
+                determine_game_status(&game).0,
+                expected,
+                "goal in {goal_in_minutes} minutes"
+            );
+        }
+    }
+}
