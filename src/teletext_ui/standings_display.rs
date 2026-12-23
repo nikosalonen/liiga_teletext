@@ -36,15 +36,16 @@ impl TeletextPage {
         }
     }
 
-    /// Renders a playoff separator line (─── across table width).
+    /// Renders a playoff separator line (▀▀▀ across table width, in teletext blue).
     fn render_standings_separator(&self, buffer: &mut String, current_line: &mut usize) {
-        let dim_code = get_ansi_code(text_fg(), 240);
+        // Same blue as the header line, so the separator matches the page header.
+        let line_color = get_ansi_code(header_bg(), 21);
 
         let width = if self.compact_mode { 24 } else { 48 };
-        let separator: String = "\u{2500}".repeat(width);
+        let separator: String = "\u{2580}".repeat(width);
 
         let line_code = format!(
-            "\x1b[{};{}H\x1b[38;5;{dim_code}m{separator}\x1b[0m",
+            "\x1b[{};{}H\x1b[38;5;{line_color}m{separator}\x1b[0m",
             *current_line + 1,
             CONTENT_MARGIN + 1,
         );
@@ -185,4 +186,44 @@ impl TeletextPage {
 /// Color for position numbers (yellow) — delegates to the shared teletext palette
 fn position_fg() -> crossterm::style::Color {
     goal_type_fg()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::teletext_ui::core::TeletextPage;
+
+    #[test]
+    fn test_playoff_line_is_a_blue_block_line() {
+        // The line sits after position 4, so the row for position 5 draws it first.
+        for (compact, width) in [(false, 48), (true, 24)] {
+            let mut page =
+                TeletextPage::new(223, "SARJATAULUKKO", "RUNKOSARJA").with_compact_mode(compact);
+            page.set_playoffs_lines(&[4]);
+
+            let mut buffer = String::new();
+            let mut current_line = 0;
+            page.render_standings_row(
+                &mut buffer,
+                5,
+                "Tappara",
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                &None,
+                &None,
+                false,
+                &mut current_line,
+            );
+
+            assert!(buffer.contains(&format!("\x1b[38;5;21m{}\x1b[0m", "▀".repeat(width))));
+            assert!(!buffer.contains('─'));
+        }
+    }
 }
