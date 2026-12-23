@@ -8,12 +8,13 @@
 
 use crate::data_fetcher::cache::is_awaiting_start;
 use crate::data_fetcher::{GameData, has_live_games_from_game_data, is_historical_date};
+use jiff::Timestamp;
 use std::time::{Duration, Instant};
 
 /// Checks if a game is in its start window: due within 5 minutes, or past its
 /// scheduled start by up to 60 minutes while the API still says not started
 fn is_game_near_start_time(game: &GameData) -> bool {
-    is_awaiting_start(game, chrono::Utc::now())
+    is_awaiting_start(game, Timestamp::now())
 }
 
 /// Calculate adaptive polling interval based on user activity
@@ -134,12 +135,13 @@ mod tests {
     use super::*;
     use crate::teletext_ui::ScoreType;
     use crate::testing_utils::TestDataBuilder;
+    use jiff::SignedDuration;
 
     /// A game scheduled three hours from now, well outside the near-start window.
     fn game_later_today() -> GameData {
         let mut game = TestDataBuilder::create_basic_game("TPS", "HIFK");
         game.score_type = ScoreType::Scheduled;
-        game.start = (chrono::Utc::now() + chrono::Duration::hours(3)).to_rfc3339();
+        game.start = (Timestamp::now() + SignedDuration::from_hours(3)).to_string();
         game
     }
 
@@ -171,7 +173,7 @@ mod tests {
     fn unstarted_game_past_start(minutes_ago: i64) -> GameData {
         let mut game = TestDataBuilder::create_basic_game("TPS", "HIFK");
         game.score_type = ScoreType::Scheduled;
-        game.start = (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago)).to_rfc3339();
+        game.start = (Timestamp::now() - SignedDuration::from_mins(minutes_ago)).to_string();
         game
     }
 

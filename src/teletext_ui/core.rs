@@ -5,8 +5,9 @@ use crate::data_fetcher::GoalEventData;
 use crate::data_fetcher::models::PlayoffSeriesScore;
 use crate::data_fetcher::processors::should_show_todays_games;
 use crate::error::AppError;
-use chrono::Local;
+use crate::local_time;
 use crossterm::{execute, style::Print};
+use jiff::civil::Date;
 use std::cell::Cell;
 use std::io::{Stdout, Write};
 
@@ -132,20 +133,20 @@ fn format_header_text(
     let Some(date) = fetched_date else {
         return format!("SM-LIIGA {page_str} {clock}");
     };
-    let Ok(parsed) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
+    let Ok(parsed) = Date::strptime("%Y-%m-%d", date) else {
         return format!("SM-LIIGA {page_str} {date} {clock}");
     };
     let weekday = super::formatting::finnish_weekday(parsed);
     let with_year = format!(
         "SM-LIIGA {page_str} {weekday} {} {clock}",
-        parsed.format("%d.%m.%Y")
+        parsed.strftime("%d.%m.%Y")
     );
     if with_year.chars().count() <= max_width {
         with_year
     } else {
         format!(
             "SM-LIIGA {page_str} {weekday} {} {clock}",
-            parsed.format("%d.%m.")
+            parsed.strftime("%d.%m.")
         )
     }
 }
@@ -435,7 +436,7 @@ impl TeletextPage {
 
         // Format the header text with date if available, plus a teletext-style clock
         let page_str = self.format_header_page_str();
-        let clock = Local::now().format("%H:%M").to_string();
+        let clock = local_time::now().strftime("%H:%M").to_string();
         let header_width = (width as usize).saturating_sub(20);
         let header_text = format_header_text(
             &page_str,
@@ -553,18 +554,14 @@ impl TeletextPage {
             };
             let view_mode = Some(self.footer_view.unwrap_or(page_view));
             let show_today_shortcut = self.fetched_date.as_ref().is_some_and(|date| {
+                let today = local_time::today();
                 let default_date = if should_show_todays_games() {
-                    Local::now().format("%Y-%m-%d").to_string()
+                    today
                 } else {
-                    Local::now()
-                        .date_naive()
-                        .pred_opt()
-                        .expect("Date underflow cannot happen")
-                        .format("%Y-%m-%d")
-                        .to_string()
+                    today.yesterday().expect("Date underflow cannot happen")
                 };
                 // Hide 't' when on the default date (today/yesterday)
-                if date == &default_date {
+                if *date == default_date.to_string() {
                     return false;
                 }
                 // Hide 't' when still viewing the initial auto-forwarded date
@@ -782,9 +779,8 @@ mod tests {
     fn test_finnish_weekday_covers_whole_week() {
         use crate::teletext_ui::formatting::finnish_weekday;
         // 2025-01-13 is a Monday
-        let monday = chrono::NaiveDate::from_ymd_opt(2025, 1, 13).unwrap();
-        let week: Vec<&str> = (0..7)
-            .map(|offset| finnish_weekday(monday + chrono::Days::new(offset)))
+        let week: Vec<&str> = (13..20)
+            .map(|day| finnish_weekday(Date::constant(2025, 1, day)))
             .collect();
         assert_eq!(week, ["ma", "ti", "ke", "to", "pe", "la", "su"]);
     }

@@ -1,5 +1,6 @@
 //! Generic HTTP fetching utilities with caching, retry logic, and error handling
 
+use jiff::Timestamp;
 use reqwest::Client;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
@@ -150,7 +151,7 @@ pub(super) async fn fetch_with_retries<T: DeserializeOwned>(
     let preview: String = response_text.chars().take(1024).collect();
     debug!("Response text (first 1024 chars): {preview}");
 
-    let final_ttl = http_cache_ttl(url, &response_text, chrono::Utc::now());
+    let final_ttl = http_cache_ttl(url, &response_text, Timestamp::now());
 
     // Enhanced JSON parsing with more specific error handling
     match serde_json::from_str::<T>(&response_text) {
@@ -190,7 +191,7 @@ pub(super) async fn fetch_with_retries<T: DeserializeOwned>(
 /// while a game is live, about to start, or late to start (see
 /// [`schedule_cache_ttl`]). `/schedule` responses are season lists that do not
 /// parse as `ScheduleResponse`, so they keep the endpoint TTL.
-fn http_cache_ttl(url: &str, response_text: &str, now: chrono::DateTime<chrono::Utc>) -> u64 {
+fn http_cache_ttl(url: &str, response_text: &str, now: Timestamp) -> u64 {
     let endpoint_ttl = if url.contains("/games/") {
         300 // 5 minutes for game data
     } else if url.contains("/schedule") {
@@ -236,7 +237,10 @@ fn retry_wait(retry_after: Option<&str>, backoff: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
+
+    fn at(time: &str) -> Timestamp {
+        time.parse().unwrap()
+    }
 
     const TOURNAMENT_URL: &str =
         "https://liiga.fi/api/v2/games?tournament=runkosarja&date=2026-10-01";
@@ -254,7 +258,7 @@ mod tests {
 
     #[test]
     fn tournament_response_just_before_puck_drop_gets_starting_ttl() {
-        let two_minutes_before = Utc.with_ymd_and_hms(2026, 10, 1, 15, 28, 0).unwrap();
+        let two_minutes_before = at("2026-10-01T15:28:00Z");
         let ttl = http_cache_ttl(
             TOURNAMENT_URL,
             &schedule_body(false, false),
@@ -267,7 +271,7 @@ mod tests {
     fn tournament_response_fetched_before_the_window_expires_when_it_opens() {
         // Fetched at T-6 min: the 10-minute default would keep the "not
         // started" response cached until T+4 min and hide the puck drop.
-        let six_minutes_before = Utc.with_ymd_and_hms(2026, 10, 1, 15, 24, 0).unwrap();
+        let six_minutes_before = at("2026-10-01T15:24:00Z");
         let ttl = http_cache_ttl(
             TOURNAMENT_URL,
             &schedule_body(false, false),
@@ -278,14 +282,14 @@ mod tests {
 
     #[test]
     fn tournament_response_with_live_game_gets_live_ttl() {
-        let mid_game = Utc.with_ymd_and_hms(2026, 10, 1, 16, 0, 0).unwrap();
+        let mid_game = at("2026-10-01T16:00:00Z");
         let ttl = http_cache_ttl(TOURNAMENT_URL, &schedule_body(true, false), mid_game);
         assert_eq!(ttl, crate::constants::cache_ttl::LIVE_GAMES_SECONDS);
     }
 
     #[test]
     fn finished_tournament_response_keeps_default_ttl() {
-        let evening = Utc.with_ymd_and_hms(2026, 10, 1, 20, 0, 0).unwrap();
+        let evening = at("2026-10-01T20:00:00Z");
         let ttl = http_cache_ttl(TOURNAMENT_URL, &schedule_body(true, true), evening);
         assert_eq!(ttl, 600);
     }

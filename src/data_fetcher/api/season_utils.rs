@@ -1,45 +1,38 @@
 //! Season detection and historical date utility functions
 
-use chrono::{Datelike, Local, Utc};
+use crate::local_time;
+use jiff::ZonedDateTime;
+use jiff::civil::Date;
 
 /// Determines if a date is from a previous season (not the current season).
 /// Hockey seasons typically start in September and end in April/May.
 /// So a date in May-July is from the previous season.
 pub fn is_historical_date(date: &str) -> bool {
-    let now = Utc::now().with_timezone(&Local);
-    is_historical_date_with_current_time(date, now)
+    is_historical_date_with_current_time(date, &local_time::now())
 }
 
 /// Internal function that determines if a date is historical given a specific current time.
 /// This allows for testing with mocked current times.
-pub fn is_historical_date_with_current_time(
-    date: &str,
-    current_time: chrono::DateTime<Local>,
-) -> bool {
+pub fn is_historical_date_with_current_time(date: &str, current_time: &ZonedDateTime) -> bool {
     let date_parts: Vec<&str> = date.split('-').collect();
     if date_parts.len() < 2 {
         return false;
     }
 
-    let date_year = date_parts[0]
-        .parse::<i32>()
-        .unwrap_or_else(|_| current_time.year());
-    let date_month = date_parts[1]
-        .parse::<u32>()
-        .unwrap_or_else(|_| current_time.month());
+    let current_year = i32::from(current_time.year());
+    let current_month = current_time.month() as u32;
+    let date_year = date_parts[0].parse::<i32>().unwrap_or(current_year);
+    let date_month = date_parts[1].parse::<u32>().unwrap_or(current_month);
 
     // Try to parse the full date to check if it's in the future
-    if let Ok(parsed_date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
-        let current_date = current_time.date_naive();
+    if let Ok(parsed_date) = Date::strptime("%Y-%m-%d", date) {
+        let current_date = current_time.date();
 
         // Future dates should not be considered historical
         if parsed_date > current_date {
             return false;
         }
     }
-
-    let current_year = current_time.year();
-    let current_month = current_time.month();
 
     // Hockey season logic:
     // - Season starts in September (month 9)
@@ -69,37 +62,31 @@ pub fn is_historical_date_with_current_time(
 /// This handles the specific case where playoff games from the previous season
 /// need to be fetched using the schedule endpoint instead of the games endpoint.
 pub fn should_use_schedule_for_playoffs(date: &str) -> bool {
-    let now = Utc::now().with_timezone(&Local);
-    should_use_schedule_for_playoffs_with_current_time(date, now)
+    should_use_schedule_for_playoffs_with_current_time(date, &local_time::now())
 }
 
 /// Internal function to check if a date requires the schedule endpoint for playoffs.
 pub fn should_use_schedule_for_playoffs_with_current_time(
     date: &str,
-    current_time: chrono::DateTime<Local>,
+    current_time: &ZonedDateTime,
 ) -> bool {
     let date_parts: Vec<&str> = date.split('-').collect();
     if date_parts.len() < 2 {
         return false;
     }
 
-    let date_year = date_parts[0]
-        .parse::<i32>()
-        .unwrap_or_else(|_| current_time.year());
-    let date_month = date_parts[1]
-        .parse::<u32>()
-        .unwrap_or_else(|_| current_time.month());
+    let current_year = i32::from(current_time.year());
+    let current_month = current_time.month() as u32;
+    let date_year = date_parts[0].parse::<i32>().unwrap_or(current_year);
+    let date_month = date_parts[1].parse::<u32>().unwrap_or(current_month);
 
     // Check if date is in the future
-    if let Ok(parsed_date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
-        let current_date = current_time.date_naive();
+    if let Ok(parsed_date) = Date::strptime("%Y-%m-%d", date) {
+        let current_date = current_time.date();
         if parsed_date > current_date {
             return false;
         }
     }
-
-    let current_year = current_time.year();
-    let current_month = current_time.month();
 
     // Only check for playoff games in the same year
     if date_year == current_year {

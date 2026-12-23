@@ -342,7 +342,7 @@ impl PropertyTesting {
         }
 
         // Check that start time is a valid ISO 8601 format
-        if chrono::DateTime::parse_from_rfc3339(&game.start).is_err() {
+        if game.start.parse::<jiff::Timestamp>().is_err() {
             return Err("Start time must be valid ISO 8601 format".to_string());
         }
 

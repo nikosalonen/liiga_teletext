@@ -9,6 +9,7 @@ use crate::data_fetcher::cache::{
 };
 use crate::data_fetcher::models::{GameData, ScheduleResponse};
 use crate::error::AppError;
+use jiff::civil::Date;
 use reqwest::Client;
 use std::collections::HashMap;
 use tracing::{debug, error, info, instrument, warn};
@@ -31,9 +32,9 @@ pub(super) fn should_use_this_date(
     };
 
     // Parse dates for comparison
-    let baseline_date_parsed = baseline_date.parse::<chrono::NaiveDate>();
-    let candidate_parsed = candidate_date.parse::<chrono::NaiveDate>();
-    let current_parsed = current_best.parse::<chrono::NaiveDate>();
+    let baseline_date_parsed = Date::strptime("%Y-%m-%d", baseline_date);
+    let candidate_parsed = Date::strptime("%Y-%m-%d", candidate_date);
+    let current_parsed = Date::strptime("%Y-%m-%d", current_best);
 
     if let (Ok(baseline_date_val), Ok(candidate), Ok(current)) =
         (baseline_date_parsed, candidate_parsed, current_parsed)
@@ -55,7 +56,7 @@ pub(super) fn should_use_this_date(
             // Both are future: prefer regular season if close to today, otherwise prefer earlier
             if is_candidate_regular_season {
                 // Prefer regular season if it's within 7 days of today
-                let days_from_today = (candidate - baseline_date_val).num_days();
+                let days_from_today = (candidate - baseline_date_val).get_days();
                 if days_from_today <= 7 {
                     return true;
                 }
@@ -85,14 +86,14 @@ pub(super) fn best_previous_game_date(
     responses: &HashMap<String, ScheduleResponse>,
     current_date: &str,
 ) -> Option<String> {
-    let current = chrono::NaiveDate::parse_from_str(current_date, "%Y-%m-%d").ok()?;
+    let current = Date::strptime("%Y-%m-%d", current_date).ok()?;
     responses
         .values()
         .filter_map(|response| response.previous_game_date.as_deref())
-        .filter_map(|hint| chrono::NaiveDate::parse_from_str(hint, "%Y-%m-%d").ok())
+        .filter_map(|hint| Date::strptime("%Y-%m-%d", hint).ok())
         .filter(|hint| *hint < current)
         .max()
-        .map(|hint| hint.format("%Y-%m-%d").to_string())
+        .map(|hint| hint.to_string())
 }
 
 /// Picks the best `nextGameDate` hint from a set of tournament responses:
@@ -106,14 +107,14 @@ pub(super) fn best_next_game_date(
     responses: &HashMap<String, ScheduleResponse>,
     current_date: &str,
 ) -> Option<String> {
-    let current = chrono::NaiveDate::parse_from_str(current_date, "%Y-%m-%d").ok()?;
+    let current = Date::strptime("%Y-%m-%d", current_date).ok()?;
     responses
         .values()
         .filter_map(|response| response.next_game_date.as_deref())
-        .filter_map(|hint| chrono::NaiveDate::parse_from_str(hint, "%Y-%m-%d").ok())
+        .filter_map(|hint| Date::strptime("%Y-%m-%d", hint).ok())
         .filter(|hint| *hint > current)
         .min()
-        .map(|hint| hint.format("%Y-%m-%d").to_string())
+        .map(|hint| hint.to_string())
 }
 
 /// Determines the appropriate date to return based on whether games were found.
@@ -483,7 +484,7 @@ pub(super) async fn find_future_games_fallback(
     );
 
     // Try the next 7 days to find games
-    let mut check_date = match chrono::NaiveDate::parse_from_str(current_date, "%Y-%m-%d") {
+    let mut check_date = match Date::strptime("%Y-%m-%d", current_date) {
         Ok(date) => date,
         Err(e) => {
             error!("Failed to parse date '{current_date}': {e}");
@@ -495,9 +496,9 @@ pub(super) async fn find_future_games_fallback(
 
     let mut complete = true;
     for _day_offset in 1..=7 {
-        check_date = match check_date.succ_opt() {
-            Some(date) => date,
-            None => {
+        check_date = match check_date.tomorrow() {
+            Ok(date) => date,
+            Err(_) => {
                 error!(
                     "Date overflow when calculating next day from {}",
                     current_date
@@ -508,7 +509,7 @@ pub(super) async fn find_future_games_fallback(
             }
         };
 
-        let date_str = check_date.format("%Y-%m-%d").to_string();
+        let date_str = check_date.to_string();
         info!("Checking for games on date: {date_str}");
 
         // Scan with the month-based candidate list rather than the caller's

@@ -615,7 +615,7 @@ fn finish_page_refresh(
 struct CalendarRefresh {
     /// The fetched season, or `None` when the fetch failed
     fetched: Option<SeasonCalendarFetch>,
-    cursor: chrono::NaiveDate,
+    cursor: jiff::civil::Date,
     /// Whether the calendar of the cursor's season was on screen already
     is_auto_refresh: bool,
     disable_links: bool,
@@ -1332,7 +1332,7 @@ impl RefreshCoordinator {
         let cursor = *state
             .navigation
             .calendar_cursor
-            .get_or_insert_with(|| chrono::Local::now().date_naive());
+            .get_or_insert_with(crate::local_time::today);
         let season = crate::data_fetcher::models::calendar::season_for_date(cursor);
         tracing::info!("Fetching calendar for season {season}");
 
@@ -2119,7 +2119,7 @@ mod tests {
     ) -> CalendarRefresh {
         CalendarRefresh {
             fetched,
-            cursor: chrono::NaiveDate::from_ymd_opt(2026, 11, 27).unwrap(),
+            cursor: jiff::civil::date(2026, 11, 27),
             is_auto_refresh,
             disable_links: false,
             terminal_size: (100, 30),

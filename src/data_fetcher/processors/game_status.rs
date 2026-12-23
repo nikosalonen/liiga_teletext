@@ -1,7 +1,8 @@
 use crate::data_fetcher::models::ScheduleGame;
 use crate::error::AppError;
+use crate::local_time;
 use crate::teletext_ui::ScoreType;
-use chrono::{DateTime, Local, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 /// Determines the status of a game (scheduled, ongoing, or final) along with overtime/shootout flags.
 ///
@@ -131,11 +132,11 @@ pub fn determine_game_status(game: &ScheduleGame) -> (ScoreType, bool, bool) {
 /// // Returns something like "20.30" depending on local timezone
 /// ```
 pub fn format_time(timestamp: &str) -> Result<String, AppError> {
-    let utc_time = timestamp.parse::<DateTime<Utc>>().map_err(|e| {
+    let utc_time = timestamp.parse::<Timestamp>().map_err(|e| {
         AppError::datetime_parse_error(format!("Failed to parse timestamp '{timestamp}': {e}"))
     })?;
-    let local_time = utc_time.with_timezone(&Local);
-    Ok(local_time.format("%H.%M").to_string())
+    let start = utc_time.to_zoned_datetime(local_time::zone());
+    Ok(start.strftime("%H.%M").to_string())
 }
 
 /// Checks if a game has recent events indicating it's actually live
@@ -152,17 +153,17 @@ pub fn format_time(timestamp: &str) -> Result<String, AppError> {
 ///
 /// * `bool` - true if recent events (within 5 minutes) are detected
 fn has_recent_events(game: &ScheduleGame) -> bool {
-    let now = Utc::now();
-    let recent_threshold = chrono::Duration::minutes(5); // Events within 5 minutes
+    let now = Timestamp::now();
+    let recent_threshold = SignedDuration::from_mins(5); // Events within 5 minutes
 
     // Check for recent goal events from both teams
     let has_recent_goals = [&game.home_team.goal_events, &game.away_team.goal_events]
         .iter()
         .flat_map(|events| events.iter())
         .any(|event| {
-            if let Ok(event_time) = chrono::DateTime::parse_from_rfc3339(&event.log_time) {
-                let time_diff = now.signed_duration_since(event_time.with_timezone(&Utc));
-                time_diff >= chrono::Duration::zero() && time_diff <= recent_threshold
+            if let Ok(event_time) = event.log_time.parse::<Timestamp>() {
+                let time_diff = now.duration_since(event_time);
+                time_diff >= SignedDuration::ZERO && time_diff <= recent_threshold
             } else {
                 false
             }
@@ -196,18 +197,18 @@ fn has_recent_events(game: &ScheduleGame) -> bool {
 ///
 /// * `bool` - true if the game is likely actually live
 fn is_game_likely_live(game: &ScheduleGame) -> bool {
-    let now = Utc::now();
+    let now = Timestamp::now();
 
-    if let Ok(game_start) = chrono::DateTime::parse_from_rfc3339(&game.start) {
-        let time_since_start = now.signed_duration_since(game_start.with_timezone(&Utc));
+    if let Ok(game_start) = game.start.parse::<Timestamp>() {
+        let time_since_start = now.duration_since(game_start);
 
         // Only consider it live if:
         // 1. Game was supposed to start within the last 3 hours (not old data)
         // 2. Current time is not too far before the scheduled start (-15 min buffer)
         // 3. We're not dealing with very old test data (more than 6 months old)
-        let is_recent_game = time_since_start <= chrono::Duration::hours(3)
-            && time_since_start >= chrono::Duration::minutes(-15);
-        let is_not_ancient = time_since_start <= chrono::Duration::days(180); // 6 months
+        let is_recent_game = time_since_start <= SignedDuration::from_hours(3)
+            && time_since_start >= SignedDuration::from_mins(-15);
+        let is_not_ancient = time_since_start <= SignedDuration::from_hours(180 * 24); // 6 months
 
         if is_recent_game && is_not_ancient {
             tracing::debug!(
@@ -229,7 +230,7 @@ mod tests {
     use crate::data_fetcher::models::GoalEvent;
 
     fn minutes_from_now(minutes: i64) -> String {
-        (Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339()
+        (Timestamp::now() + SignedDuration::from_mins(minutes)).to_string()
     }
 
     /// A game that the API hasn't marked as started.

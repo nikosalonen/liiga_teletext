@@ -4,6 +4,9 @@ use crate::config::Config;
 use crate::data_fetcher::cache::persistence::PLAYER_NAME_STORE;
 use crate::data_fetcher::models::{DayGames, GameData};
 use crate::error::AppError;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use tracing::{info, instrument, warn};
 
 // HTTP client utilities available from sibling http_client module
@@ -264,7 +267,7 @@ async fn regular_season_start_hint(
     if !super::date_logic::is_preseason_only_month(month) {
         return None;
     }
-    let current = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let current = Date::strptime("%Y-%m-%d", date).ok()?;
 
     match super::tournament_api::fetch_tournament_data(client, config, "runkosarja", date).await {
         Ok(response) => {
@@ -274,10 +277,10 @@ async fn regular_season_start_hint(
             if let Some(hint) = response
                 .next_game_date
                 .as_deref()
-                .and_then(|next| chrono::NaiveDate::parse_from_str(next, "%Y-%m-%d").ok())
+                .and_then(|next| Date::strptime("%Y-%m-%d", next).ok())
                 .filter(|next| *next > current)
             {
-                let hint = hint.format("%Y-%m-%d").to_string();
+                let hint = hint.to_string();
                 info!("Using runkosarja nextGameDate {hint} as next game date hint");
                 return Some(hint);
             }
@@ -290,11 +293,13 @@ async fn regular_season_start_hint(
     // The season starting in September of `year` is season `year + 1`
     match super::season_schedule::fetch_regular_season_start_date(client, config, year + 1).await {
         Ok(Some(start)) => {
-            let start_date = chrono::DateTime::parse_from_rfc3339(&start)
+            let start_date = start
+                .parse::<Timestamp>()
                 .ok()?
-                .date_naive();
+                .to_zoned_datetime(TimeZone::UTC)
+                .date();
             if start_date > current {
-                let start_date = start_date.format("%Y-%m-%d").to_string();
+                let start_date = start_date.to_string();
                 info!("Using regular season start {start_date} as next game date hint");
                 Some(start_date)
             } else {

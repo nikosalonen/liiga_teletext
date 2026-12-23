@@ -7,7 +7,9 @@
 // The app ignores `TZ` on Windows.
 #![cfg(unix)]
 
-use chrono::{DateTime, Local, NaiveDate};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use liiga_teletext::data_fetcher::api::{
     determine_fetch_date_with_time, is_historical_date_with_current_time,
     should_use_schedule_for_playoffs_with_current_time,
@@ -55,14 +57,13 @@ fn in_zone(zone: Option<&str>, test: &str, body: impl FnOnce()) {
 }
 
 /// The moment `text` (RFC 3339), in the system time zone.
-fn local(text: &str) -> DateTime<Local> {
-    DateTime::parse_from_rfc3339(text)
-        .unwrap()
-        .with_timezone(&Local)
+fn local(text: &str) -> ZonedDateTime {
+    let time: Timestamp = text.parse().unwrap();
+    time.to_zoned_datetime(TimeZone::system())
 }
 
-fn date(text: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+fn date(text: &str) -> Date {
+    text.parse().unwrap()
 }
 
 fn game(start: &str) -> ScheduleApiGame {
@@ -138,7 +139,7 @@ fn noon_is_the_cutoff_on_summer_time_days_too() {
                 ("2026-10-25T23:59:59+02:00", true),
             ] {
                 assert_eq!(
-                    should_show_todays_games_with_time(local(now)),
+                    should_show_todays_games_with_time(&local(now)),
                     todays_games,
                     "{now}"
                 );
@@ -161,13 +162,13 @@ fn morning_shows_the_previous_local_date() {
         ] {
             let expected = (fetched.to_string(), true);
             assert_eq!(
-                determine_fetch_date_with_time(None, local(now)),
+                determine_fetch_date_with_time(None, &local(now)),
                 expected,
                 "{now}"
             );
         }
         assert_eq!(
-            determine_fetch_date_with_time(None, local("2027-01-01T12:00:00+02:00")),
+            determine_fetch_date_with_time(None, &local("2027-01-01T12:00:00+02:00")),
             ("2027-01-01".to_string(), false)
         );
     });
@@ -238,7 +239,7 @@ fn season_changes_at_local_midnight_before_july() {
 #[test]
 fn past_seasons_are_told_by_the_local_date() {
     in_zone(FINLAND, "past_seasons_are_told_by_the_local_date", || {
-        let historical = |date, now| is_historical_date_with_current_time(date, local(now));
+        let historical = |date, now| is_historical_date_with_current_time(date, &local(now));
         // August ends at local midnight, 21:00 UTC
         assert!(historical("2026-06-10", "2026-08-31T23:59:59+03:00"));
         assert!(!historical("2026-06-10", "2026-09-01T00:00:00+03:00"));
@@ -249,7 +250,7 @@ fn past_seasons_are_told_by_the_local_date() {
         assert!(!historical("2026-10-01", "2026-07-15T12:00:00+03:00"));
 
         let from_schedule =
-            |date, now| should_use_schedule_for_playoffs_with_current_time(date, local(now));
+            |date, now| should_use_schedule_for_playoffs_with_current_time(date, &local(now));
         assert!(!from_schedule("2026-04-10", "2026-05-31T23:59:59+03:00"));
         assert!(from_schedule("2026-04-10", "2026-06-01T00:00:00+03:00"));
         assert!(from_schedule("2026-04-10", "2026-08-31T23:59:59+03:00"));

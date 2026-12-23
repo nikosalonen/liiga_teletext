@@ -1,7 +1,10 @@
 use crate::config::Config;
 use crate::data_fetcher::GameData;
 use crate::data_fetcher::api::{create_http_client_with_timeout, fetch_regular_season_start_date};
-use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
+use crate::local_time;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use reqwest::Client;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -14,26 +17,23 @@ use tokio::sync::Mutex;
 /// # Arguments
 /// * `client` - HTTP client for API requests
 /// * `config` - Configuration containing API domain
-/// * `current_year` - Optional current year (defaults to current UTC year)
+/// * `current_year` - Optional current year (defaults to the current local year)
 pub async fn calculate_days_until_regular_season(
     client: &Client,
     config: &Config,
     current_year: Option<i32>,
 ) -> Option<i64> {
-    // Use UTC for consistent year calculation, convert to local for display logic
-    let current_year = current_year.unwrap_or_else(|| Utc::now().with_timezone(&Local).year());
+    let current_year = current_year.unwrap_or_else(|| local_time::today().year().into());
 
     // Try current year first
     match fetch_regular_season_start_date(client, config, current_year).await {
         Ok(Some(start_date)) => {
             // Parse the ISO 8601 date from the API
-            if let Ok(season_start) = DateTime::parse_from_rfc3339(&start_date) {
-                let today = Utc::now();
-                let days_until =
-                    (season_start.naive_utc().date() - today.naive_utc().date()).num_days();
+            if let Ok(season_start) = start_date.parse::<Timestamp>() {
+                let days_until = (utc_date(season_start) - utc_today()).get_days();
 
                 if days_until > 0 {
-                    return Some(days_until);
+                    return Some(days_until.into());
                 }
             }
         }
@@ -50,13 +50,11 @@ pub async fn calculate_days_until_regular_season(
     match fetch_regular_season_start_date(client, config, current_year + 1).await {
         Ok(Some(start_date)) => {
             // Parse the ISO 8601 date from the API
-            if let Ok(season_start) = DateTime::parse_from_rfc3339(&start_date) {
-                let today = Utc::now();
-                let days_until =
-                    (season_start.naive_utc().date() - today.naive_utc().date()).num_days();
+            if let Ok(season_start) = start_date.parse::<Timestamp>() {
+                let days_until = (utc_date(season_start) - utc_today()).get_days();
 
                 if days_until > 0 {
-                    return Some(days_until);
+                    return Some(days_until.into());
                 }
             }
         }
@@ -71,6 +69,14 @@ pub async fn calculate_days_until_regular_season(
 
     // If all API calls failed or no valid dates found, return None
     None
+}
+
+fn utc_date(time: Timestamp) -> Date {
+    time.to_zoned_datetime(TimeZone::UTC).date()
+}
+
+fn utc_today() -> Date {
+    utc_date(Timestamp::now())
 }
 
 /// Whether the games on the page call for a countdown to the regular season:
@@ -89,13 +95,13 @@ const LOOKUP_REUSE_TIME: Duration = Duration::from_secs(10 * 60);
 struct CountdownLookup {
     api_domain: String,
     made_at: Instant,
-    made_on: NaiveDate,
+    made_on: Date,
     days: Option<i64>,
 }
 
 impl CountdownLookup {
     /// `today` is the UTC date, like in the day count: it changes at midnight.
-    fn is_reusable(&self, api_domain: &str, today: NaiveDate) -> bool {
+    fn is_reusable(&self, api_domain: &str, today: Date) -> bool {
         self.api_domain == api_domain
             && self.made_on == today
             && self.made_at.elapsed() < LOOKUP_REUSE_TIME
@@ -113,7 +119,7 @@ async fn clear_last_lookup() {
 /// published yet, or can't be fetched within `time_limit`. The page waits for
 /// this, so the limit should be short.
 pub async fn days_until_regular_season(config: &Config, time_limit: Duration) -> Option<i64> {
-    let today = Utc::now().date_naive();
+    let today = utc_today();
     let mut last_lookup = LAST_LOOKUP.lock().await;
     if let Some(lookup) = last_lookup.as_ref()
         && lookup.is_reusable(&config.api_domain, today)
@@ -171,7 +177,7 @@ mod tests {
 
     #[test]
     fn day_count_is_not_reused_on_the_next_day() {
-        let today = Utc::now().date_naive();
+        let today = utc_today();
         let lookup = CountdownLookup {
             api_domain: "https://api.test".to_string(),
             made_at: Instant::now(),
@@ -181,7 +187,7 @@ mod tests {
 
         assert!(lookup.is_reusable("https://api.test", today));
         assert!(!lookup.is_reusable("https://other.test", today));
-        assert!(!lookup.is_reusable("https://api.test", today.succ_opt().unwrap()));
+        assert!(!lookup.is_reusable("https://api.test", today.tomorrow().unwrap()));
     }
 
     async fn config_for(server: &MockServer, response: ResponseTemplate) -> Config {
@@ -199,11 +205,11 @@ mod tests {
     }
 
     fn schedule_starting_in(days: i64) -> ResponseTemplate {
-        let start = Utc::now() + chrono::Duration::days(days);
+        let start = Timestamp::now() + jiff::SignedDuration::from_hours(days * 24);
         ResponseTemplate::new(200).set_body_json(serde_json::json!([{
             "id": 1,
             "season": 2027,
-            "start": start.to_rfc3339(),
+            "start": start.to_string(),
             "homeTeamName": "TPS",
             "awayTeamName": "HIFK",
             "serie": 1,
