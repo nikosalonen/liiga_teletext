@@ -222,12 +222,14 @@ impl ColumnLayoutManager {
         };
 
         // A scorer line is the minute (2), a space, the name, the play icon,
-        // a space and the goal types. It has to fit under the team name.
-        config.max_player_name_width = content_analysis.max_player_name_width.min(15).min(
-            config
-                .home_team_width
-                .saturating_sub(5 + config.max_goal_types_width),
-        );
+        // a space and the goal types. The "-" is only on the team row, so a
+        // home scorer may also use the separator columns, all but one blank
+        // column before the away scorer.
+        let scorer_width = (config.home_team_width + config.separator_width).saturating_sub(1);
+        config.max_player_name_width = content_analysis
+            .max_player_name_width
+            .min(15)
+            .min(scorer_width.saturating_sub(5 + config.max_goal_types_width));
 
         config.play_icon_column = self.content_margin
             + config.home_team_width

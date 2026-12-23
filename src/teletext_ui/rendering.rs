@@ -503,6 +503,23 @@ mod tests {
     }
 
     #[test]
+    fn test_wide_twelve_letter_names_stay_whole_next_to_two_goal_types() {
+        let mut game = TestDataBuilder::create_basic_game("KalPa", "Tappara");
+        let types = ["AV", "TM"];
+        game.goal_events = vec![
+            goal("Krastenbergs", 21, true, &types),
+            goal("Koivistoinen", 29, false, &types),
+        ];
+
+        let lines = wide_lines(&game);
+
+        assert!(lines[1].contains("Krastenbergs"), "{}", lines[1]);
+        assert!(lines[1].contains("Koivistoinen"), "{}", lines[1]);
+        assert_eq!(lines[1].matches("AV TM").count(), 2);
+        assert_eq!(column_of(&lines[1], "29"), Some(25));
+    }
+
+    #[test]
     fn test_wide_live_playoff_game_fits_its_half() {
         let mut game = TestDataBuilder::create_live_game("KalPa", "Tappara", "2-1");
         game.played_time = 1872;
