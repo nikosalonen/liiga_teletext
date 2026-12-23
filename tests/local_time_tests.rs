@@ -22,6 +22,8 @@ use liiga_teletext::local_time;
 use liiga_teletext::testing_utils::TestDataBuilder;
 use liiga_teletext::timezone_check::{self, TimezoneProblem};
 use liiga_teletext::ui::interactive::navigation_manager::starts_after_today;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
 
 const FINLAND: Option<&str> = Some("Europe/Helsinki");
@@ -33,7 +35,7 @@ fn is_child() -> bool {
 
 /// Runs the test called `test` in a new process with `TZ` set to `zone`
 /// (`None` removes it) and returns what it printed.
-fn run_child(zone: Option<&str>, test: &str) -> String {
+fn run_child(zone: Option<&OsStr>, test: &str) -> String {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args([test, "--exact", "--nocapture"])
@@ -56,7 +58,7 @@ fn in_zone(zone: Option<&str>, test: &str, body: impl FnOnce()) {
     if is_child() {
         body();
     } else {
-        run_child(zone, test);
+        run_child(zone.map(OsStr::new), test);
     }
 }
 
@@ -307,19 +309,75 @@ fn a_game_is_after_today_from_the_next_local_midnight() {
 /// again with the machine set to Finland.
 #[test]
 fn tz_forcing_utc_is_reported() {
-    in_zone(Some("UTC"), "tz_forcing_utc_is_reported", || {
-        let machine_zone = TimeZone::try_system_with_tz_env(None).unwrap();
-        let machine_offset = Timestamp::now().to_zoned_datetime(machine_zone).offset();
-        // The check needs the link, because it names the machine's zone
-        if machine_offset == Offset::UTC || std::fs::read_link("/etc/localtime").is_err() {
-            return;
-        }
+    for tz in [
+        "UTC",
+        "",
+        "utc",
+        ":UTC",
+        "UTC0",
+        "/usr/share/zoneinfo/Etc/UTC",
+    ] {
+        in_zone(Some(tz), "tz_forcing_utc_is_reported", || {
+            let tz = std::env::var("TZ").unwrap();
+            let machine_zone = TimeZone::try_system_with_tz_env(None).unwrap_or(TimeZone::UTC);
+            let machine_offset = Timestamp::now().to_zoned_datetime(machine_zone).offset();
+            if machine_offset == Offset::UTC {
+                return;
+            }
+            let problem = timezone_check::check();
+            assert!(
+                matches!(&problem, Some(TimezoneProblem::TzEnvForcesUtc { tz_value, .. }) if *tz_value == tz),
+                "{problem:?}"
+            );
+        });
+    }
+}
+
+/// Can't fail on a machine set to UTC. CI runs this file again with the machine
+/// set to Finland.
+#[test]
+fn tz_naming_a_real_zone_is_not_reported() {
+    // Europe/London is at UTC+00:00 in winter only, Reykjavik always
+    for tz in ["Europe/London", "Atlantic/Reykjavik", "America/New_York"] {
+        in_zone(Some(tz), "tz_naming_a_real_zone_is_not_reported", || {
+            assert_eq!(timezone_check::check(), None);
+        });
+    }
+}
+
+#[test]
+fn unreadable_tz_is_reported_with_the_zone_used_instead() {
+    for tz in ["helsinki", "EET-2EEST"] {
+        in_zone(
+            Some(tz),
+            "unreadable_tz_is_reported_with_the_zone_used_instead",
+            || {
+                let tz = std::env::var("TZ").unwrap();
+                let message = timezone_check::check().expect("no warning").message();
+                assert!(message.contains(&format!("'{tz}'")), "{message}");
+
+                // A copied /etc/localtime has no zone name
+                let name = local_time::zone().iana_name().map(str::to_string);
+                let shown = name.unwrap_or("now UTC".to_string());
+                let shown = format!("shown in your system timezone ({shown}");
+                assert!(message.contains(&shown), "{message}");
+            },
+        );
+    }
+}
+
+#[test]
+fn tz_that_is_not_utf_8_is_reported() {
+    if is_child() {
         let problem = timezone_check::check();
         assert!(
-            matches!(&problem, Some(TimezoneProblem::TzEnvForcesUtc { tz_value, .. }) if tz_value == "UTC"),
+            matches!(problem, Some(TimezoneProblem::TzEnvUnreadable { .. })),
             "{problem:?}"
         );
-    });
+    } else {
+        let tz = OsStr::from_bytes(b"Europe/\xFF");
+        run_child(Some(tz), "tz_that_is_not_utf_8_is_reported");
+    }
 }
 
 /// Checks nothing on a machine whose zone is at UTC+00:00 in December. CI runs
@@ -331,8 +389,8 @@ fn unreadable_tz_falls_back_to_the_zone_of_the_machine() {
         println!("shown={}", format_time("2026-12-19T15:30:00Z").unwrap());
         return;
     }
-    let shown = |zone| {
-        let output = run_child(zone, TEST);
+    let shown = |zone: Option<&str>| {
+        let output = run_child(zone.map(OsStr::new), TEST);
         let (_, time) = output.split_once("shown=").unwrap();
         time[..5].to_string()
     };
