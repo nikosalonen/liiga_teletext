@@ -119,6 +119,7 @@ impl TeletextPage {
                     is_shootout,
                     goal_events,
                     played_time,
+                    series_score,
                     ..
                 } = row
                 {
@@ -137,7 +138,7 @@ impl TeletextPage {
                         play_off_phase: None,
                         play_off_pair: None,
                         play_off_req_wins: None,
-                        series_score: None,
+                        series_score: series_score.clone(),
                         is_placeholder: false,
                     })
                 } else {
@@ -1068,6 +1069,32 @@ mod tests {
         let scheduled_row = row_with(&rows, "Kärpät");
 
         assert_eq!(column_of(scheduled_row, "17.00"), Some(49));
+    }
+
+    #[test]
+    fn test_series_dots_leave_room_for_the_score() {
+        let mut finished = TestDataBuilder::create_basic_game("Tappara", "Away Team Long Name");
+        finished.result = "2-1".to_string();
+        finished.series_score = Some(crate::data_fetcher::models::PlayoffSeriesScore {
+            home_team_wins: 2,
+            away_team_wins: 1,
+            req_wins: 4,
+        });
+        let mut live = finished.clone();
+        live.score_type = ScoreType::Ongoing;
+        live.played_time = 1872;
+
+        for width in [70, 80, 120] {
+            for game in [&finished, &live] {
+                let rows = render_at(std::slice::from_ref(game), width);
+                let row = row_with(&rows, "Tappara");
+
+                assert!(
+                    row.contains("Away Team Long Name ●○○○ 2-1"),
+                    "{width}: {row:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod config;
 
 pub use config::{IntelligentTruncator, LayoutConfig};
 
+use super::game_display::format_team_series_indicator;
 use crate::data_fetcher::models::GameData;
 
 use config::{ContentAnalysis, GameDataValidator, TerminalWidthValidation, TruncationStrategy};
@@ -150,15 +151,27 @@ impl ColumnLayoutManager {
         config.max_goal_types_width = content_analysis.max_goal_types_width;
 
         // Scorers are drawn under the team names, so the score only has to
-        // clear whichever ends later: the away team name or its scorer lines.
+        // clear whichever ends later: the away team name, the series dots
+        // after it, or its scorer lines.
         let away_start = self.content_margin + 1 + config.home_team_width + config.separator_width;
         // minute (2), space, name, play icon, space, goal types, then one empty column
         let after_scorers =
             away_start + 3 + config.max_player_name_width + 2 + config.max_goal_types_width + 1;
         let after_team_name = away_start + config.away_team_width + 1;
+        // space, dots, then one empty column
+        let after_series_dots = sanitized_games
+            .iter()
+            .filter_map(|game| {
+                let series = game.series_score.as_ref().filter(|s| s.req_wins > 1)?;
+                let dots = format_team_series_indicator(series.away_team_wins, series.req_wins);
+                Some(away_start + game.away_team.chars().count() + 1 + dots.chars().count() + 1)
+            })
+            .max()
+            .unwrap_or(0);
         // 13 leaves room for the score, the live clock and the right margin
         config.score_column = after_scorers
             .max(after_team_name)
+            .max(after_series_dots)
             .min(self.terminal_width.saturating_sub(13));
         config.clock_column = config.score_column + 8;
 

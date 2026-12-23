@@ -62,6 +62,8 @@ RUNKOSARJA
   Both teams' scorers count, because they share the same padding. With
   19 December's games it moves from column 67 to 51.
 - Start times of scheduled games use the same column.
+- **Playoffs:** the score also clears the series dots after a long away team
+  name.
 - **Live games:** the score uses the score column too, and the clock comes 8
   columns after it. Today the clock is in the score column and the live score
   is 8 columns further right, so live and finished scores don't line up.

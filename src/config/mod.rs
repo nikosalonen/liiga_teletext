@@ -30,7 +30,7 @@ pub struct Config {
     pub black_background: bool,
 }
 
-/// The form an API domain is saved in: `https://` in front, also in place of
+/// The form a new API domain is tested and saved in: `https://` in front, also in place of
 /// `http://`, and no slash at the end, because endpoint paths start with one.
 /// Test a domain in this form, so the tested address is the one that is saved.
 pub fn normalize_api_domain(api_domain: &str) -> String {
@@ -202,7 +202,6 @@ impl Config {
     ///
     /// # Notes
     /// - Creates config directory if it doesn't exist
-    /// - Ensures api_domain has https:// prefix
     /// - Uses TOML format for storage
     pub async fn save(&self) -> Result<(), AppError> {
         let config_path = get_config_path();
@@ -351,7 +350,9 @@ impl Config {
         );
 
         // Black Background
-        let background_source = if std::env::var("LIIGA_BLACK_BACKGROUND").is_ok() {
+        let background_source = if std::env::var("LIIGA_BLACK_BACKGROUND")
+            .is_ok_and(|value| parse_on_off(&value).is_ok())
+        {
             " (from env)"
         } else {
             ""
@@ -407,8 +408,9 @@ impl Config {
     /// Saves configuration to a custom file path.
     ///
     /// This method can be used for general configuration saving to any location,
-    /// not just for testing purposes. It creates the parent directory if it doesn't exist
-    /// and ensures the API domain has the proper https:// prefix.
+    /// not just for testing purposes. It creates the parent directory if it doesn't exist.
+    /// The API domain is written as it is: a new one was normalized when it was tested, and
+    /// one from the file must not change when another setting is saved.
     ///
     /// # Arguments
     /// * `path` - The file path where the configuration should be saved
@@ -429,10 +431,7 @@ impl Config {
         if !config_dir.exists() {
             fs::create_dir_all(config_dir).await?;
         }
-        let content = toml::to_string_pretty(&Config {
-            api_domain: normalize_api_domain(&self.api_domain),
-            ..self.clone()
-        })?;
+        let content = toml::to_string_pretty(self)?;
         let mut file = fs::File::create(path).await?;
         file.write_all(content.as_bytes()).await?;
         file.flush().await?;
@@ -629,49 +628,21 @@ api_domain = "https://api.example.com"
     }
 
     #[tokio::test]
-    async fn test_config_save_without_https_prefix() {
+    async fn test_config_save_keeps_the_address_as_it_is() {
+        // New addresses get their https:// when they are tested. One that is
+        // already in the file must survive a change to another setting.
         let temp_dir = tempdir().unwrap();
         let config_path = temp_dir.path().join("config.toml");
         let config_path_str = config_path.to_string_lossy();
-        let config = Config {
-            api_domain: "api.example.com".to_string(),
-            log_file_path: None,
-            http_timeout_seconds: default_http_timeout(),
-            ..Config::default()
-        };
-        config.save_to_path(&config_path_str).await.unwrap();
-        let content = tokio::fs::read_to_string(&config_path).await.unwrap();
-        // More robust assertion that handles potential formatting differences
-        assert!(
-            content.contains("api_domain") && content.contains("https://api.example.com"),
-            "Content should contain api_domain and https://api.example.com. Content: {content}"
-        );
-        // Also test that the loaded config has the correct domain
-        let loaded_config = Config::load_from_path(&config_path_str).await.unwrap();
-        assert_eq!(loaded_config.api_domain, "https://api.example.com");
-    }
-
-    #[tokio::test]
-    async fn test_config_save_with_http_prefix() {
-        let temp_dir = tempdir().unwrap();
-        let config_path = temp_dir.path().join("config.toml");
-        let config_path_str = config_path.to_string_lossy();
-        let config = Config {
-            api_domain: "http://api.example.com".to_string(),
-            log_file_path: None,
-            http_timeout_seconds: default_http_timeout(),
-            ..Config::default()
-        };
-        config.save_to_path(&config_path_str).await.unwrap();
-        let content = tokio::fs::read_to_string(&config_path).await.unwrap();
-        // More robust assertion that handles potential formatting differences
-        assert!(
-            content.contains("api_domain") && content.contains("https://api.example.com"),
-            "Content should contain api_domain and https://api.example.com. Content: {content}"
-        );
-        // Also test that the loaded config has the correct domain
-        let loaded_config = Config::load_from_path(&config_path_str).await.unwrap();
-        assert_eq!(loaded_config.api_domain, "https://api.example.com");
+        for address in ["http://localhost:8080", "https://api.example.com"] {
+            let config = Config {
+                api_domain: address.to_string(),
+                ..Config::default()
+            };
+            config.save_to_path(&config_path_str).await.unwrap();
+            let loaded_config = Config::load_from_path(&config_path_str).await.unwrap();
+            assert_eq!(loaded_config.api_domain, address);
+        }
     }
 
     #[tokio::test]
@@ -899,62 +870,17 @@ another_extra = 123
         assert_eq!(config.log_file_path, Some("/custom/log/path".to_string()));
     }
 
-    #[tokio::test]
-    async fn test_config_with_various_api_domain_formats() {
-        let test_cases = vec![
-            // (input, expected_output)
+    #[test]
+    fn test_normalize_api_domain_formats() {
+        for (input, expected) in [
             ("api.example.com", "https://api.example.com"),
             ("http://api.example.com", "https://api.example.com"),
             ("https://api.example.com", "https://api.example.com"),
             ("https://api.example.com/", "https://api.example.com"),
             ("localhost:8080", "https://localhost:8080"),
             ("http://localhost:8080", "https://localhost:8080"),
-        ];
-
-        for (input, expected) in test_cases {
-            let temp_dir = tempdir().unwrap();
-            let config_path = temp_dir.path().join("test_config.toml");
-            let config_path_str = config_path.to_string_lossy();
-
-            let config = Config {
-                api_domain: input.to_string(),
-                log_file_path: None,
-                http_timeout_seconds: default_http_timeout(),
-                ..Config::default()
-            };
-
-            // Save the config
-            config.save_to_path(&config_path_str).await.unwrap();
-
-            // Verify the file exists and has content
-            assert!(config_path.exists(), "Config file should exist");
-            let metadata = tokio::fs::metadata(&config_path).await.unwrap();
-            assert!(metadata.len() > 0, "Config file should not be empty");
-
-            // Read back the saved config to verify the domain was processed correctly
-            let content = tokio::fs::read_to_string(&config_path).await.unwrap();
-
-            // Debug: Print the actual content to see what's being written
-            println!("Input: '{input}', Expected: '{expected}', Actual content: '{content}'");
-
-            assert!(
-                !content.is_empty(),
-                "File content should not be empty for input '{input}'"
-            );
-
-            assert!(
-                content.contains("api_domain"),
-                "Content should contain 'api_domain' for input '{input}'. Content: '{content}'"
-            );
-
-            assert!(
-                content.contains(expected),
-                "Content should contain '{expected}' for input '{input}'. Content: '{content}'"
-            );
-
-            // Also test that the loaded config has the correct domain
-            let loaded_config = Config::load_from_path(&config_path_str).await.unwrap();
-            assert_eq!(loaded_config.api_domain, expected);
+        ] {
+            assert_eq!(normalize_api_domain(input), expected, "{input}");
         }
     }
 

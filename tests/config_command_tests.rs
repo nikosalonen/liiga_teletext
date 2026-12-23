@@ -197,6 +197,41 @@ fn set_black_background_saves_the_choice_and_keeps_the_rest() {
     }
 }
 
+#[test]
+fn set_black_background_keeps_a_saved_http_address() {
+    // Nothing tests the address here, so changing it could break the app
+    let home = tempfile::tempdir().unwrap();
+    let saved_address = "api_domain = \"http://localhost:8080\"\n";
+    let config_path = write_config(home.path(), saved_address);
+
+    let result = run(&home, &["--set-black-background", "off"], &[], "");
+
+    assert!(result.status.success(), "{}", result.stderr);
+    let saved = std::fs::read_to_string(&config_path).unwrap();
+    assert!(saved.contains(saved_address), "{saved}");
+}
+
+#[test]
+fn list_config_names_the_environment_only_when_its_background_is_used() {
+    let home = tempfile::tempdir().unwrap();
+    write_config(
+        home.path(),
+        &format!("api_domain = \"{FILE_DOMAIN}\"\nblack_background = false\n"),
+    );
+
+    for (value, from_env) in [("on", true), ("maybe", false)] {
+        let env = [("LIIGA_BLACK_BACKGROUND", value)];
+        let stdout = run(&home, &["--list-config"], &env, "").stdout;
+
+        assert!(stdout.contains("Black Background"), "{stdout}");
+        assert_eq!(
+            stdout.contains("Black Background (from env)"),
+            from_env,
+            "{value}: {stdout}"
+        );
+    }
+}
+
 /// Black in the 256-color palette, as a background.
 const BLACK_BACKGROUND: &str = "\x1b[48;5;16m";
 
