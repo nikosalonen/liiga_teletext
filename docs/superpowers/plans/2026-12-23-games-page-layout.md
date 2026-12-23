@@ -123,7 +123,7 @@ Expected: compile errors, `on_black`, `black_block` and `build_frame` not found.
 - `on_black`: empty in, empty out. Otherwise put `\x1b[48;5;16m` first, replace each `\x1b[0m` with `\x1b[0m\x1b[48;5;16m`, and end with `\x1b[0m`.
 - `black_block`: for rows 1 to `rows`, move to column 1 and erase `width` cells (`\x1b[{width}X`).
 - Move everything in `render_buffered` between getting the width and `execute!(stdout, Print(buffer))` into `build_frame`. `render_buffered` keeps the cursor hide and show, the printing and the flush.
-- With `ignore_height_limit`, `build_frame` puts `black_block(rows, width)` before the content. `rows` is `footer_y + 1` with a footer, otherwise `current_line`.
+- With `ignore_height_limit`, `build_frame` puts `black_block(rows, width)` before the content. `rows` is `footer_y + 1` with a footer, otherwise `current_line - 1`, the last drawn row.
 - `build_frame` and `build_animation_frame` return `on_black(&buffer)`.
 - Remove `_stdout` from `render_footer_with_view` and its callers.
 - In `CLAUDE.md`, add to the `teletext_ui/layout/` line: frames are made black by `ansi::on_black`, so new drawing code needs no background of its own.
@@ -299,7 +299,7 @@ Expected: the new tests FAIL.
 `calculate_wide_mode_layout` always uses home 21, separator 3, away 21, `score_column` 47 and `clock_column` 55. Remove the branches on column width, because the app only uses 60.
 
 - `max_goal_types_width`: the measured width, without the old cap of 6.
-- `max_player_name_width`: the measured width, at most 15 and at most `21 - 5 - max_goal_types_width`.
+- `max_player_name_width`: the measured width, at most 15 and at most `21 + 3 - 1 - 5 - max_goal_types_width`.
 
 - [ ] **Step 3: Implement the lines**
 

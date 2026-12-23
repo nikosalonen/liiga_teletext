@@ -72,7 +72,9 @@ RUNKOSARJA
   7 columns to the right of it.
 - Each 60-column half becomes: home 21, separator 3, away 21, a space, score 7,
   a space, clock 5. That is 59 columns.
-- Scorer lines must fit in their 21 columns. Long player names are shortened.
+- Scorer lines may use 23 columns: the team box plus the separator, minus one
+  blank column. Only the team row has a "-" there. Longer player names are
+  shortened.
   Goal types are not.
 - Series dots in the playoffs move from the end of the line to after each team
   name, as in single-column mode. They no longer fit at the end.
