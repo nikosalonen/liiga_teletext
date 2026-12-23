@@ -14,8 +14,8 @@ use super::orchestrator::{fetch_next_game_date_hint_with, fetch_previous_game_da
 use super::season_utils::is_historical_date_with_current_time;
 #[cfg(test)]
 use super::tournament_api::{
-    best_next_game_date, best_previous_game_date, fetch_day_data, fetch_tournament_data,
-    find_future_games_fallback,
+    NextGames, best_next_game_date, best_previous_game_date, fetch_day_data, fetch_tournament_data,
+    find_future_games_fallback, handle_no_games_found,
 };
 #[cfg(test)]
 use super::tournament_logic::{build_tournament_list_fallback, determine_active_tournaments};
@@ -33,7 +33,7 @@ use crate::data_fetcher::cache::{
 };
 #[cfg(test)]
 use crate::data_fetcher::models::{
-    DetailedGameResponse, ScheduleApiGame, ScheduleGame, ScheduleResponse, ScheduleTeam,
+    DayGames, DetailedGameResponse, ScheduleApiGame, ScheduleGame, ScheduleResponse, ScheduleTeam,
 };
 #[cfg(test)]
 use chrono::{Local, Utc};
@@ -68,6 +68,8 @@ mod tests {
         }
     }
 
+    /// Clears state that all tests share, so every test that calls this must
+    /// be `#[serial]`.
     async fn clear_all_caches_for_test() {
         use crate::data_fetcher::cache::clear_all_caches;
         clear_all_caches().await;
@@ -222,6 +224,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_tournament_data_success() {
         clear_all_caches_for_test().await;
 
@@ -343,6 +346,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_success() {
         clear_all_caches_for_test().await;
 
@@ -383,6 +387,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_no_games() {
         clear_all_caches_for_test().await;
 
@@ -420,6 +425,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_returns_error_when_every_fetch_fails() {
         clear_all_caches_for_test().await;
 
@@ -452,6 +458,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_treats_missing_tournament_as_no_games() {
         clear_all_caches_for_test().await;
 
@@ -519,6 +526,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_returns_error_when_runkosarja_fails() {
         // runkosarja is the main data source. If it failed, an empty answer
         // from another tournament does not mean the day has no games.
@@ -542,6 +550,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_ignores_failed_secondary_tournament_on_empty_day() {
         // Secondary tournaments often fail while they are unannounced. When
         // runkosarja answered, the day really has no games.
@@ -567,6 +576,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_returns_games_despite_a_failed_tournament() {
         clear_all_caches_for_test().await;
         let mock_server = MockServer::start().await;
@@ -587,6 +597,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_game_data_success() {
         let mock_server = MockServer::start().await;
         let config = create_mock_config();
@@ -615,6 +626,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_game_data_no_goals() {
         let mock_server = MockServer::start().await;
         let config = create_mock_config();
@@ -752,6 +764,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_game_data_server_error() {
         let mock_server = MockServer::start().await;
         let config = create_mock_config();
@@ -778,8 +791,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_regular_season_start_date_success() {
         let mock_server = MockServer::start().await;
+        clear_all_caches_for_test().await;
         let config = create_mock_config();
         let client = create_test_http_client();
 
@@ -818,8 +833,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_historical_game_keeps_schedule_score_when_detail_fetch_fails() {
         let mock_server = MockServer::start().await;
+        clear_all_caches_for_test().await;
         let client = create_test_http_client();
         let mut config = create_mock_config();
         config.api_domain = mock_server.uri();
@@ -856,7 +873,8 @@ mod tests {
 
         let games = fetch_historical_games(&client, &config, "2024-01-15")
             .await
-            .expect("historical fetch should succeed");
+            .expect("historical fetch should succeed")
+            .games;
 
         assert_eq!(games.len(), 1);
         assert_eq!(
@@ -875,10 +893,12 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_historical_august_date_fetches_season_it_opens() {
         // Practice games in August 2025 belong to season 2026 (2025-2026),
         // the season the calendar shows them in
         let mock_server = MockServer::start().await;
+        clear_all_caches_for_test().await;
         let client = create_test_http_client();
         let mut config = create_mock_config();
         config.api_domain = mock_server.uri();
@@ -918,17 +938,20 @@ mod tests {
 
         let games = fetch_historical_games(&client, &config, "2025-08-15")
             .await
-            .expect("historical fetch should succeed");
+            .expect("historical fetch should succeed")
+            .games;
 
         assert_eq!(games.len(), 1, "the practice game must be found");
         assert_eq!(games[0].home_team, "Ilves");
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_historical_date_returns_error_when_schedule_fetch_fails() {
         // Without an error, a past date whose schedule could not be fetched
         // would be shown as a day without games.
         let mock_server = MockServer::start().await;
+        clear_all_caches_for_test().await;
         let client = create_test_http_client();
         let mut config = create_mock_config();
         config.api_domain = mock_server.uri();
@@ -941,6 +964,59 @@ mod tests {
         let result = fetch_historical_games(&client, &config, "2024-01-15").await;
 
         assert!(result.is_err(), "a failed schedule fetch must be an error");
+    }
+
+    /// Fetches 2024-04-12 when the playoffs schedule fails and the regular
+    /// season schedule has `regular_season`.
+    async fn historical_day_without_playoffs(
+        regular_season: Vec<ScheduleApiGame>,
+    ) -> Result<DayGames, AppError> {
+        let mock_server = MockServer::start().await;
+        clear_all_caches_for_test().await;
+        for (tournament, response) in [
+            (
+                "runkosarja",
+                ResponseTemplate::new(200).set_body_json(regular_season),
+            ),
+            ("playoffs", ResponseTemplate::new(400)),
+        ] {
+            Mock::given(method("GET"))
+                .and(path("/schedule"))
+                .and(query_param("tournament", tournament))
+                .respond_with(response)
+                .mount(&mock_server)
+                .await;
+        }
+        let config = Config {
+            api_domain: mock_server.uri(),
+            ..create_mock_config()
+        };
+        fetch_historical_games(&create_test_http_client(), &config, "2024-04-12").await
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_historical_day_is_not_empty_when_a_tournament_failed() {
+        // Past days are never refreshed, so "no games" would stay on screen
+        let other_day =
+            playoff_schedule_game(1, "TPS", "HIFK", "2024-03-01T16:30:00Z", (2, 1), true);
+
+        let result = historical_day_without_playoffs(vec![other_day]).await;
+
+        assert!(result.is_err(), "the failure must surface: {result:?}");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_historical_games_next_to_a_failed_tournament_are_incomplete() {
+        let game = playoff_schedule_game(1, "TPS", "HIFK", "2024-04-12T15:30:00Z", (2, 1), true);
+
+        let day = historical_day_without_playoffs(vec![game])
+            .await
+            .expect("the regular season answered");
+
+        assert_eq!(day.games.len(), 1);
+        assert!(!day.complete);
     }
 
     fn playoff_schedule_game(
@@ -999,8 +1075,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_live_playoff_game_gets_series_score_from_schedule() {
         let mock_server = MockServer::start().await;
+        clear_all_caches_for_test().await;
         let client = create_test_http_client();
         let mut config = create_mock_config();
         config.api_domain = mock_server.uri();
@@ -1019,10 +1097,12 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_just_ended_playoff_game_counts_before_schedule_updates() {
         // The schedule is cached for much longer than the games, so it still
         // shows game 3 as unfinished. The final result must count anyway.
         let mock_server = MockServer::start().await;
+        clear_all_caches_for_test().await;
         let client = create_test_http_client();
         let mut config = create_mock_config();
         config.api_domain = mock_server.uri();
@@ -1040,10 +1120,12 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_regular_season_games_skip_series_score_fetch() {
         // The games endpoint sends phase 0 for regular-season games. They must
         // not trigger a playoff schedule fetch on every refresh.
         let mock_server = MockServer::start().await;
+        clear_all_caches_for_test().await;
         let client = create_test_http_client();
         let mut config = create_mock_config();
         config.api_domain = mock_server.uri();
@@ -1065,8 +1147,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_regular_season_start_date_not_found() {
         let mock_server = MockServer::start().await;
+        clear_all_caches_for_test().await;
         let config = create_mock_config();
         let client = create_test_http_client();
 
@@ -1705,6 +1789,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_find_future_games_fallback() {
         clear_all_caches_for_test().await;
 
@@ -1731,17 +1816,17 @@ mod tests {
         let result = find_future_games_fallback(&client, &test_config, "2024-01-14").await;
 
         assert!(result.is_ok());
-        let response = result.unwrap();
-        assert!(response.is_some());
-        let (responses, date) = response.unwrap();
-        assert_eq!(responses.len(), 1);
-        assert_eq!(date, "2024-01-15");
+        let next = result.unwrap();
+        assert_eq!(next.responses.len(), 1);
+        assert_eq!(next.date.as_deref(), Some("2024-01-15"));
+        assert!(next.complete);
 
         // Clear cache after test to prevent interference with other tests
         clear_all_caches_for_test().await;
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_find_future_games_fallback_finds_preseason_games() {
         clear_all_caches_for_test().await;
 
@@ -1776,19 +1861,19 @@ mod tests {
         let result = find_future_games_fallback(&client, &test_config, "2026-08-06").await;
 
         assert!(result.is_ok());
-        let response = result.unwrap();
-        assert!(
-            response.is_some(),
+        let next = result.unwrap();
+        assert_eq!(
+            next.responses.len(),
+            1,
             "fallback must find preseason games even when the active tournament list collapsed to runkosarja"
         );
-        let (responses, date) = response.unwrap();
-        assert_eq!(responses.len(), 1);
-        assert_eq!(date, "2026-08-07");
+        assert_eq!(next.date.as_deref(), Some("2026-08-07"));
 
         clear_all_caches_for_test().await;
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_find_future_games_fallback_no_games() {
         clear_all_caches_for_test().await;
 
@@ -1812,8 +1897,9 @@ mod tests {
         let result = find_future_games_fallback(&client, &test_config, "2024-01-14").await;
 
         assert!(result.is_ok());
-        let response = result.unwrap();
-        assert!(response.is_none());
+        let next = result.unwrap();
+        assert!(next.responses.is_empty());
+        assert!(next.complete, "every day answered");
 
         // Clear cache after test to prevent interference with other tests
         clear_all_caches_for_test().await;
@@ -2058,7 +2144,7 @@ mod tests {
         let result = determine_active_tournaments(&client, &config, "2024-03-15").await;
 
         assert!(result.is_ok());
-        let (active_tournaments, _cached_responses) = result.unwrap();
+        let active_tournaments = result.unwrap().names;
 
         // March includes playoff tournaments that have games or future games
         // Note: With month-based filtering, only playoff tournaments are checked in March
@@ -2136,7 +2222,7 @@ mod tests {
         let result = determine_active_tournaments(&client, &config, "2024-03-15").await;
 
         assert!(result.is_ok());
-        let (active_tournaments, _cached_responses) = result.unwrap();
+        let active_tournaments = result.unwrap().names;
 
         // Should contain only the regular season tournament
         assert_eq!(active_tournaments.len(), 1);
@@ -2217,7 +2303,7 @@ mod tests {
         let result = determine_active_tournaments(&client, &config, "2024-03-15").await;
 
         assert!(result.is_ok());
-        let (active_tournaments, _cached_responses) = result.unwrap();
+        let active_tournaments = result.unwrap().names;
 
         // Should include playoffs due to >= comparison (same date as next_game_date)
         assert_eq!(active_tournaments.len(), 1);
@@ -2293,7 +2379,7 @@ mod tests {
         let result = determine_active_tournaments(&client, &config, "2024-03-15").await;
 
         assert!(result.is_ok());
-        let (active_tournaments, _cached_responses) = result.unwrap();
+        let active_tournaments = result.unwrap().names;
 
         // Should fall back to regular season when no tournaments are active
         assert_eq!(active_tournaments.len(), 1);
@@ -2373,7 +2459,7 @@ mod tests {
         let result = determine_active_tournaments(&client, &config, "2024-03-15").await;
 
         assert!(result.is_ok());
-        let (active_tournaments, _cached_responses) = result.unwrap();
+        let active_tournaments = result.unwrap().names;
 
         // March should include runkosarja (always) and qualifications (playoff period) that have games
         // valmistavat_ottelut is not checked in March (outside preseason period)
@@ -2449,7 +2535,7 @@ mod tests {
         let result = determine_active_tournaments(&client, &config, "2024-03-15").await;
 
         assert!(result.is_ok());
-        let (active_tournaments, _cached_responses) = result.unwrap();
+        let active_tournaments = result.unwrap().names;
 
         // Should continue processing despite API error and return runkosarja
         assert_eq!(active_tournaments.len(), 1);
@@ -2492,15 +2578,342 @@ mod tests {
         // September: valmistavat_ottelut and runkosarja are both candidates
         let first = determine_active_tournaments(&client, &config, "2024-09-01").await;
         assert!(first.is_ok());
-        let (active, _) = first.unwrap();
+        let active = first.unwrap().names;
         assert_eq!(active, vec!["runkosarja"]);
 
         // Second cycle: valmistavat_ottelut is skipped via the negative cache
         // (the mock's expect(2) verifies no additional requests were made)
         let second = determine_active_tournaments(&client, &config, "2024-09-01").await;
         assert!(second.is_ok());
-        let (active, _) = second.unwrap();
+        let active = second.unwrap().names;
         assert_eq!(active, vec!["runkosarja"]);
+    }
+
+    /// Mounts a `/games` response for one tournament that is served at most
+    /// `times` times, ahead of the ones mounted with `mount_tournament_games`.
+    async fn mount_tournament_games_times(
+        mock_server: &MockServer,
+        tournament: &str,
+        response: ResponseTemplate,
+        times: u64,
+    ) {
+        Mock::given(method("GET"))
+            .and(path("/games"))
+            .and(query_param("tournament", tournament))
+            .respond_with(response)
+            .up_to_n_times(times)
+            .with_priority(1)
+            .mount(mock_server)
+            .await;
+    }
+
+    fn json_response(body: ScheduleResponse) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(body)
+    }
+
+    /// An outage after the tournament has answered is not "unpublished": the
+    /// games on screen come from it, so it must be reported and checked again
+    /// at once instead of being skipped for 15 minutes.
+    #[tokio::test]
+    #[serial]
+    async fn test_outage_of_a_working_tournament_is_an_error_and_not_negative_cached() {
+        clear_all_caches_for_test().await;
+        let mock_server = MockServer::start().await;
+        let mut config = create_mock_config();
+        config.api_domain = mock_server.uri();
+        let client = create_test_http_client();
+        let date = "2024-04-12";
+        for tournament in ["runkosarja", "playout", "qualifications"] {
+            mount_tournament_games(
+                &mock_server,
+                tournament,
+                json_response(create_mock_empty_schedule_response_no_next_date()),
+            )
+            .await;
+        }
+        let games = || json_response(create_mock_schedule_response());
+        mount_tournament_games_times(&mock_server, "playoffs", games(), 1).await;
+
+        let active = determine_active_tournaments(&client, &config, date)
+            .await
+            .expect("playoffs answered")
+            .names;
+        assert_eq!(active, vec!["playoffs"]);
+
+        // The next check fails, retries included
+        crate::data_fetcher::cache::clear_all_caches().await;
+        let attempts = u64::from(crate::constants::retry::MAX_ATTEMPTS) + 1;
+        mount_tournament_games_times(
+            &mock_server,
+            "playoffs",
+            ResponseTemplate::new(502),
+            attempts,
+        )
+        .await;
+        let outage = determine_active_tournaments(&client, &config, date).await;
+        assert!(
+            outage.is_err(),
+            "an outage must not look like a day without games: {outage:?}"
+        );
+
+        // The one after that finds the endpoint working again
+        crate::data_fetcher::cache::clear_all_caches().await;
+        mount_tournament_games(&mock_server, "playoffs", games()).await;
+        let active = determine_active_tournaments(&client, &config, date)
+            .await
+            .expect("playoffs recovered")
+            .names;
+        assert_eq!(active, vec!["playoffs"]);
+        clear_all_caches_for_test().await;
+    }
+
+    /// The interactive UI gives up on the whole fetch a few seconds after the
+    /// HTTP timeout. A slow tournament must not use up that time, or the games
+    /// the others returned never reach the screen.
+    #[tokio::test]
+    #[serial]
+    async fn test_slow_outage_does_not_hold_up_fetched_games() {
+        clear_all_caches_for_test().await;
+        let mock_server = MockServer::start().await;
+        let mut config = create_mock_config();
+        config.api_domain = mock_server.uri();
+        config.http_timeout_seconds = 1;
+        let client = create_test_http_client();
+        let date = "2024-03-15";
+        let games = || json_response(create_mock_schedule_response());
+        mount_tournament_games(&mock_server, "runkosarja", games()).await;
+        for tournament in ["playout", "qualifications"] {
+            mount_tournament_games(&mock_server, tournament, ResponseTemplate::new(404)).await;
+        }
+        mount_tournament_games_times(&mock_server, "playoffs", games(), 1).await;
+        determine_active_tournaments(&client, &config, date)
+            .await
+            .expect("every tournament answered");
+
+        crate::data_fetcher::cache::clear_all_caches().await;
+        let slow_failure = ResponseTemplate::new(502).set_delay(Duration::from_millis(700));
+        mount_tournament_games(&mock_server, "playoffs", slow_failure).await;
+        let asked = std::time::Instant::now();
+        let active = determine_active_tournaments(&client, &config, date)
+            .await
+            .expect("the regular season answered")
+            .names;
+
+        assert_eq!(active, vec!["runkosarja"]);
+        // With all its retries the failure takes over 4 seconds
+        assert!(
+            asked.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            asked.elapsed()
+        );
+        clear_all_caches_for_test().await;
+    }
+
+    /// A later playoff date must not hide that the regular season, the main
+    /// data source, could not be fetched for the requested date.
+    #[tokio::test]
+    #[serial]
+    async fn test_failed_runkosarja_is_an_error_when_no_games_were_found() {
+        clear_all_caches_for_test().await;
+        let mock_server = MockServer::start().await;
+        let mut config = create_mock_config();
+        config.api_domain = mock_server.uri();
+        mount_tournament_games(&mock_server, "runkosarja", ResponseTemplate::new(400)).await;
+        mount_tournament_games(
+            &mock_server,
+            "playoffs",
+            json_response(ScheduleResponse {
+                games: vec![],
+                previous_game_date: None,
+                next_game_date: Some("2024-04-16".to_string()),
+            }),
+        )
+        .await;
+        for tournament in ["playout", "qualifications"] {
+            mount_tournament_games(&mock_server, tournament, ResponseTemplate::new(404)).await;
+        }
+
+        let result =
+            determine_active_tournaments(&create_test_http_client(), &config, "2024-04-12").await;
+
+        assert!(result.is_err(), "the failure must surface: {result:?}");
+        clear_all_caches_for_test().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_games_of_the_date_are_used_even_if_runkosarja_failed() {
+        clear_all_caches_for_test().await;
+        let mock_server = MockServer::start().await;
+        let mut config = create_mock_config();
+        config.api_domain = mock_server.uri();
+        mount_tournament_games(&mock_server, "runkosarja", ResponseTemplate::new(400)).await;
+        mount_tournament_games(
+            &mock_server,
+            "playoffs",
+            json_response(create_mock_schedule_response()),
+        )
+        .await;
+        for tournament in ["playout", "qualifications"] {
+            mount_tournament_games(&mock_server, tournament, ResponseTemplate::new(404)).await;
+        }
+
+        let active =
+            determine_active_tournaments(&create_test_http_client(), &config, "2024-04-12")
+                .await
+                .expect("games that were fetched must be shown")
+                .names;
+
+        assert_eq!(active, vec!["playoffs"]);
+        clear_all_caches_for_test().await;
+    }
+
+    /// Mounts `/games` for the tournaments of April: `playoffs` answers with
+    /// `response` and playout has a game. Returns the config for the server.
+    async fn april_day_with_playoffs(
+        mock_server: &MockServer,
+        response: ResponseTemplate,
+    ) -> Config {
+        clear_all_caches_for_test().await;
+        mount_tournament_games(mock_server, "playoffs", response).await;
+        mount_tournament_games(
+            mock_server,
+            "playout",
+            json_response(create_mock_schedule_response()),
+        )
+        .await;
+        for tournament in ["runkosarja", "qualifications"] {
+            let empty = json_response(create_mock_empty_schedule_response_no_next_date());
+            mount_tournament_games(mock_server, tournament, empty).await;
+        }
+        Config {
+            api_domain: mock_server.uri(),
+            ..create_mock_config()
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_games_next_to_an_outage_are_incomplete() {
+        // The playoff games of the day would vanish without a word otherwise
+        for (response, complete) in [
+            (ResponseTemplate::new(500), false),
+            (json_response(create_mock_schedule_response()), true),
+        ] {
+            let mock_server = MockServer::start().await;
+            let config = april_day_with_playoffs(&mock_server, response).await;
+
+            let active =
+                determine_active_tournaments(&create_test_http_client(), &config, "2024-04-12")
+                    .await
+                    .expect("playout games were fetched");
+
+            assert!(active.names.contains(&"playout"));
+            assert_eq!(active.complete, complete);
+        }
+        clear_all_caches_for_test().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_failure_of_the_first_request_is_an_outage_unless_unpublished() {
+        // 502, 503 and 404 come from tournaments that aren't published yet,
+        // and 403 from ones the API doesn't know
+        for (status, complete) in [
+            (500, false),
+            (429, false),
+            (502, true),
+            (404, true),
+            (403, true),
+        ] {
+            let mock_server = MockServer::start().await;
+            let response = ResponseTemplate::new(status);
+            let config = april_day_with_playoffs(&mock_server, response).await;
+
+            let active =
+                determine_active_tournaments(&create_test_http_client(), &config, "2024-04-12")
+                    .await
+                    .expect("playout games were fetched");
+
+            assert_eq!(active.complete, complete, "status {status}");
+        }
+        clear_all_caches_for_test().await;
+    }
+
+    /// A day whose only answer is that the next games are on 2024-01-20.
+    async fn no_games_until_january_20(
+        mock_server: &MockServer,
+        next_day: ResponseTemplate,
+    ) -> NextGames {
+        clear_all_caches_for_test().await;
+        mount_tournament_games(mock_server, "runkosarja", next_day).await;
+        let config = Config {
+            api_domain: mock_server.uri(),
+            ..create_mock_config()
+        };
+        let today = ScheduleResponse {
+            games: vec![],
+            previous_game_date: None,
+            next_game_date: Some("2024-01-20".to_string()),
+        };
+        let responses = HashMap::from([(create_tournament_key("runkosarja", "2024-01-15"), today)]);
+
+        let result = handle_no_games_found(
+            &create_test_http_client(),
+            &config,
+            &["runkosarja"],
+            "2024-01-15",
+            responses,
+            false,
+        )
+        .await;
+        clear_all_caches_for_test().await;
+        result.expect("a failure is reported in the result")
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_failed_fetch_of_the_next_game_date_is_incomplete() {
+        let mock_server = MockServer::start().await;
+
+        let next = no_games_until_january_20(&mock_server, ResponseTemplate::new(400)).await;
+
+        assert!(next.responses.is_empty());
+        assert_eq!(next.date, None, "January 20 does have games");
+        assert!(!next.complete);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_next_game_date_is_used_when_the_day_has_no_games() {
+        let mock_server = MockServer::start().await;
+        let games = json_response(create_mock_schedule_response());
+
+        let next = no_games_until_january_20(&mock_server, games).await;
+
+        assert_eq!(next.responses.len(), 1);
+        assert_eq!(next.date.as_deref(), Some("2024-01-20"));
+        assert!(next.complete);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_future_game_search_with_failed_days_is_incomplete() {
+        clear_all_caches_for_test().await;
+        let mock_server = MockServer::start().await;
+        mount_tournament_games(&mock_server, "runkosarja", ResponseTemplate::new(400)).await;
+        let config = Config {
+            api_domain: mock_server.uri(),
+            ..create_mock_config()
+        };
+
+        let next = find_future_games_fallback(&create_test_http_client(), &config, "2024-01-14")
+            .await
+            .expect("a failed day is reported in the result");
+
+        assert!(next.responses.is_empty());
+        assert!(!next.complete);
+        clear_all_caches_for_test().await;
     }
 
     /// July-August short-circuit: when practice games exist on the date, the
@@ -2540,7 +2953,7 @@ mod tests {
 
         let result = determine_active_tournaments(&client, &config, "2026-08-14").await;
         assert!(result.is_ok());
-        let (active, _) = result.unwrap();
+        let active = result.unwrap().names;
         assert_eq!(active, vec!["valmistavat_ottelut"]);
     }
 
@@ -2581,7 +2994,7 @@ mod tests {
 
         let result = determine_active_tournaments(&client, &config, "2026-08-30").await;
         assert!(result.is_ok());
-        let (active, _) = result.unwrap();
+        let active = result.unwrap().names;
         assert_eq!(active, vec!["runkosarja"]);
     }
 

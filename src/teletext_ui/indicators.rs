@@ -152,6 +152,24 @@ impl TeletextPage {
         self.is_calendar_page
     }
 
+    /// Marks this page as the one shown for a page number that isn't in use.
+    /// It covers a page that was at `covered_position`.
+    pub fn set_not_found_page(&mut self, covered_position: usize) {
+        self.covered_position = Some(covered_position);
+    }
+
+    /// Returns whether this page says that a typed page number isn't in use.
+    pub fn is_not_found_page(&self) -> bool {
+        self.covered_position.is_some()
+    }
+
+    /// The position to open when the current view is shown again: this page's
+    /// own, or that of the page under the "page not found" page.
+    pub fn position_in_view(&self) -> usize {
+        self.covered_position
+            .unwrap_or_else(|| self.get_current_page())
+    }
+
     /// Makes the footer list the keys of `view`, for a page shown in that
     /// view that isn't its usual page, such as a loading or error page.
     pub fn set_footer_view(&mut self, view: crate::ui::interactive::state_manager::ViewMode) {

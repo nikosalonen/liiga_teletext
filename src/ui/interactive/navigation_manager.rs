@@ -59,6 +59,15 @@ pub struct LoadingIndicatorConfig<'a> {
 
 /// Creates or restores a teletext page based on the current state and data
 pub async fn create_or_restore_page(config: PageCreationConfig<'_>) -> Option<TeletextPage> {
+    if config.games.is_empty() {
+        return Some(create_error_page(
+            config.fetched_date,
+            config.disable_links,
+            config.compact_mode,
+            config.wide_mode,
+        ));
+    }
+
     // Restore the preserved page number
     if let Some(preserved_page_for_restoration) = config.preserved_page_for_restoration {
         let mut page = create_page(
@@ -83,54 +92,45 @@ pub async fn create_or_restore_page(config: PageCreationConfig<'_>) -> Option<Te
 
         Some(page)
     } else {
-        let page = if config.games.is_empty() {
-            create_error_page(
-                config.fetched_date,
-                config.disable_links,
-                config.compact_mode,
-                config.wide_mode,
-            )
-        } else {
-            // Try to create a future games page, fall back to regular page if not future games
-            let show_future_header = config.current_date.is_none();
-            match create_future_games_page(
-                config.games,
-                config.disable_links,
-                true,
-                false,
-                config.compact_mode,
-                config.wide_mode,
-                false, // suppress_countdown - false for interactive mode
-                show_future_header,
-                Some(config.fetched_date.to_string()),
-                None,
-            )
-            .await
-            {
-                Some(page) => page,
-                None => {
-                    let mut page = create_page(
-                        config.games,
-                        config.disable_links,
-                        true,
-                        false,
-                        config.compact_mode,
-                        config.wide_mode,
-                        false, // suppress_countdown - false for interactive mode
-                        Some(config.fetched_date.to_string()),
-                        None,
-                    )
-                    .await;
+        // Try to create a future games page, fall back to regular page if not future games
+        let show_future_header = config.current_date.is_none();
+        let page = match create_future_games_page(
+            config.games,
+            config.disable_links,
+            true,
+            false,
+            config.compact_mode,
+            config.wide_mode,
+            false, // suppress_countdown - false for interactive mode
+            show_future_header,
+            Some(config.fetched_date.to_string()),
+            None,
+        )
+        .await
+        {
+            Some(page) => page,
+            None => {
+                let mut page = create_page(
+                    config.games,
+                    config.disable_links,
+                    true,
+                    false,
+                    config.compact_mode,
+                    config.wide_mode,
+                    false, // suppress_countdown - false for interactive mode
+                    Some(config.fetched_date.to_string()),
+                    None,
+                )
+                .await;
 
-                    // Disable auto-refresh for historical dates
-                    if let Some(date) = config.updated_current_date
-                        && is_historical_date(date)
-                    {
-                        page.set_auto_refresh_disabled(true);
-                    }
-
-                    page
+                // Disable auto-refresh for historical dates
+                if let Some(date) = config.updated_current_date
+                    && is_historical_date(date)
+                {
+                    page.set_auto_refresh_disabled(true);
                 }
+
+                page
             }
         };
 
@@ -515,9 +515,11 @@ fn render_block_text(text: &str) -> Vec<String> {
 }
 
 /// Creates the teletext-style "page not found" page shown when the user
-/// enters a page number that isn't in use (anything except 221/222/223).
-pub fn create_page_not_found_page(page_number: u16) -> TeletextPage {
+/// enters a page number that isn't in use (anything except 221/222/223/224).
+/// `covered_position` is the position in the page it covers.
+pub fn create_page_not_found_page(page_number: u16, covered_position: usize) -> TeletextPage {
     let mut page = TeletextPage::new(page_number, "JÄÄKIEKKO", "SM-LIIGA");
+    page.set_not_found_page(covered_position);
 
     // Block art centered within the classic 40-column teletext area
     page.add_banner_line(" ".to_string());
@@ -680,6 +682,31 @@ mod tests {
     use super::*;
     use crate::teletext_ui::ScoreType;
 
+    #[tokio::test]
+    async fn test_day_without_games_says_so_on_every_refresh() {
+        // The first load has no page number to go back to, a refresh does
+        for page_number in [None, Some(0)] {
+            let date = Some("2026-09-28".to_string());
+            let page = create_or_restore_page(PageCreationConfig {
+                games: &[],
+                disable_links: false,
+                compact_mode: false,
+                wide_mode: false,
+                fetched_date: "2026-09-28",
+                preserved_page_for_restoration: page_number,
+                current_date: &date,
+                updated_current_date: &date,
+            })
+            .await
+            .expect("a page");
+
+            assert!(
+                page.has_error_message("Ei otteluita päivälle"),
+                "{page_number:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_format_date_for_display() {
         assert_eq!(format_date_for_display("2024-01-15"), "ma 15.01.");
@@ -710,7 +737,7 @@ mod tests {
 
     #[test]
     fn test_create_page_not_found_page() {
-        let page = create_page_not_found_page(234);
+        let page = create_page_not_found_page(234, 0);
         let debug = format!("{page:?}");
         // Header shows the entered page number
         assert!(debug.contains("page_number: 234"));

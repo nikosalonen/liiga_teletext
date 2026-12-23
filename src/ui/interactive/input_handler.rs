@@ -389,6 +389,30 @@ const PAGE_STANDINGS: &str = "222";
 const PAGE_BRACKET: &str = "223";
 const PAGE_CALENDAR: &str = "224";
 
+/// Whether the "page not found" page is on screen, covering the page of the
+/// current view.
+fn on_not_found_page(params: &KeyEventParams<'_>) -> bool {
+    params
+        .current_page
+        .as_ref()
+        .is_some_and(TeletextPage::is_not_found_page)
+}
+
+/// Stores what is needed to come back to the current view: the page number of
+/// the games view (its page is then rebuilt from the games already fetched),
+/// or the live mode of the standings. Call before leaving the view.
+fn remember_view(params: &mut KeyEventParams<'_>) {
+    match *params.current_view {
+        ViewMode::Games => {
+            if let Some(page) = params.current_page.as_ref() {
+                *params.preserved_games_page = Some(page.position_in_view());
+            }
+        }
+        ViewMode::Standings { live_mode } => *params.preserved_live_mode = live_mode,
+        ViewMode::Bracket | ViewMode::Calendar => {}
+    }
+}
+
 /// Handles a digit key press for teletext-style page number entry.
 /// Digits accumulate in the header (e.g. "22-"); after three digits the
 /// matching view is shown, or a block-graphics "SIVUA EI LÖYDY" page
@@ -412,31 +436,22 @@ fn handle_page_number_input(params: &mut KeyEventParams<'_>, digit: char) {
     }
     *params.needs_render = true;
 
-    // Preserve the games page position when leaving the games view,
-    // mirroring the behavior of the 's' and 'p' shortcuts.
-    let preserve_games_page = |params: &mut KeyEventParams<'_>| {
-        if matches!(*params.current_view, ViewMode::Games)
-            && let Some(page) = params.current_page.as_ref()
-        {
-            *params.preserved_games_page = Some(page.get_current_page());
-        }
-    };
-
+    // The number of the view already on screen does nothing, unless the "page
+    // not found" page covers it.
+    let is_covered = on_not_found_page(params);
     match entered.as_str() {
         PAGE_GAMES => {
-            if !matches!(*params.current_view, ViewMode::Games) {
+            if is_covered || !matches!(*params.current_view, ViewMode::Games) {
                 tracing::info!("Page entry: switching to games view");
-                if let ViewMode::Standings { live_mode } = *params.current_view {
-                    *params.preserved_live_mode = live_mode;
-                }
+                remember_view(params);
                 *params.current_view = ViewMode::Games;
                 *params.needs_refresh = true;
             }
         }
         PAGE_STANDINGS => {
-            if !matches!(*params.current_view, ViewMode::Standings { .. }) {
+            if is_covered || !matches!(*params.current_view, ViewMode::Standings { .. }) {
                 tracing::info!("Page entry: switching to standings view");
-                preserve_games_page(params);
+                remember_view(params);
                 *params.current_view = ViewMode::Standings {
                     live_mode: *params.preserved_live_mode,
                 };
@@ -444,9 +459,9 @@ fn handle_page_number_input(params: &mut KeyEventParams<'_>, digit: char) {
             }
         }
         PAGE_BRACKET if params.has_bracket_data => {
-            if !matches!(*params.current_view, ViewMode::Bracket) {
+            if is_covered || !matches!(*params.current_view, ViewMode::Bracket) {
                 tracing::info!("Page entry: switching to bracket view");
-                preserve_games_page(params);
+                remember_view(params);
                 *params.current_view = ViewMode::Bracket;
                 *params.needs_refresh = true;
             }
@@ -455,8 +470,16 @@ fn handle_page_number_input(params: &mut KeyEventParams<'_>, digit: char) {
         other => {
             let number = other.parse::<u16>().unwrap_or(0);
             tracing::info!("Page entry: page {number} not found");
+            // The view stays open under this page, so `remember_view` isn't
+            // called: a refresh would then bring back the old games instead of
+            // fetching new ones.
+            let covered_position = params
+                .current_page
+                .as_ref()
+                .map_or(0, TeletextPage::position_in_view);
             *params.current_page = Some(super::navigation_manager::create_page_not_found_page(
                 number,
+                covered_position,
             ));
         }
     }
@@ -465,6 +488,10 @@ fn handle_page_number_input(params: &mut KeyEventParams<'_>, digit: char) {
 /// Opens the calendar at the date on screen, or at today when no date is set.
 fn open_calendar(params: &mut KeyEventParams<'_>) {
     if matches!(*params.current_view, ViewMode::Calendar) {
+        // Already open, but the "page not found" page may cover it
+        if on_not_found_page(params) {
+            *params.needs_refresh = true;
+        }
         return;
     }
     tracing::info!("Switching to calendar view");
@@ -474,17 +501,7 @@ fn open_calendar(params: &mut KeyEventParams<'_>) {
         .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
         .unwrap_or_else(|| Local::now().date_naive());
 
-    match *params.current_view {
-        // Keep the games page position, so leaving the calendar rebuilds the
-        // games page from the games already fetched
-        ViewMode::Games => {
-            if let Some(page) = params.current_page.as_ref() {
-                *params.preserved_games_page = Some(page.get_current_page());
-            }
-        }
-        ViewMode::Standings { live_mode } => *params.preserved_live_mode = live_mode,
-        ViewMode::Bracket | ViewMode::Calendar => {}
-    }
+    remember_view(params);
     *params.calendar_cursor = Some(cursor);
     *params.current_view = ViewMode::Calendar;
     // Shows the stored season right away if it has the day; the refresh
@@ -670,8 +687,16 @@ pub(super) async fn handle_key_event(mut params: KeyEventParams<'_>) -> Result<b
                 handle_page_number_input(&mut params, c);
             }
             KeyCode::Char('r') => {
+                // The last refresh failed or missed some games, so retry it even
+                // on a page or date that is not refreshed otherwise
+                let retry_pending = params
+                    .current_page
+                    .as_ref()
+                    .is_some_and(TeletextPage::is_error_warning_active);
+
                 // Check if auto-refresh is disabled - ignore manual refresh too
-                if let Some(page) = params.current_page.as_ref()
+                if !retry_pending
+                    && let Some(page) = params.current_page.as_ref()
                     && page.is_auto_refresh_disabled()
                 {
                     tracing::info!("Manual refresh ignored - auto-refresh is disabled");
@@ -680,7 +705,8 @@ pub(super) async fn handle_key_event(mut params: KeyEventParams<'_>) -> Result<b
 
                 // Don't refresh games of a historical date. The calendar shows
                 // a season, not the games date, so the check doesn't apply there.
-                if !matches!(*params.current_view, ViewMode::Calendar)
+                if !retry_pending
+                    && !matches!(*params.current_view, ViewMode::Calendar)
                     && let Some(date) = params.current_date
                     && is_historical_date(date)
                 {
@@ -713,43 +739,22 @@ pub(super) async fn handle_key_event(mut params: KeyEventParams<'_>) -> Result<b
                 if params.has_bracket_data || matches!(*params.current_view, ViewMode::Bracket) =>
             {
                 tracing::info!("Bracket view toggle requested");
-                match *params.current_view {
-                    ViewMode::Bracket => {
-                        *params.current_view = ViewMode::Games;
-                    }
-                    _ => {
-                        // Preserve current games page so the fast-restore
-                        // path rebuilds the page from cached data on return
-                        // (avoids change-detection skip when data is unchanged).
-                        if matches!(*params.current_view, ViewMode::Games)
-                            && let Some(page) = params.current_page.as_ref()
-                        {
-                            *params.preserved_games_page = Some(page.get_current_page());
-                        }
-                        *params.current_view = ViewMode::Bracket;
-                    }
-                }
+                remember_view(&mut params);
+                *params.current_view = match *params.current_view {
+                    ViewMode::Bracket => ViewMode::Games,
+                    _ => ViewMode::Bracket,
+                };
                 *params.needs_refresh = true;
             }
             KeyCode::Char('s') => {
                 tracing::info!("View toggle requested");
-                match *params.current_view {
-                    ViewMode::Standings { live_mode } => {
-                        *params.preserved_live_mode = live_mode;
-                        *params.current_view = ViewMode::Games;
-                    }
-                    _ => {
-                        // Preserve current games page when leaving games
-                        if matches!(*params.current_view, ViewMode::Games)
-                            && let Some(page) = params.current_page.as_ref()
-                        {
-                            *params.preserved_games_page = Some(page.get_current_page());
-                        }
-                        *params.current_view = ViewMode::Standings {
-                            live_mode: *params.preserved_live_mode,
-                        };
-                    }
-                }
+                remember_view(&mut params);
+                *params.current_view = match *params.current_view {
+                    ViewMode::Standings { .. } => ViewMode::Games,
+                    _ => ViewMode::Standings {
+                        live_mode: *params.preserved_live_mode,
+                    },
+                };
                 *params.needs_refresh = true;
             }
             KeyCode::Char('l') => {
@@ -777,6 +782,7 @@ pub(super) async fn handle_key_event(mut params: KeyEventParams<'_>) -> Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
 
     fn local_datetime(date: &str) -> chrono::DateTime<Local> {
         use chrono::TimeZone;
@@ -950,6 +956,7 @@ mod tests {
         current_view: ViewMode,
         preserved_games_page: Option<usize>,
         preserved_live_mode: bool,
+        has_bracket_data: bool,
         page_input: String,
         last_page_input: Instant,
         calendar_cursor: Option<NaiveDate>,
@@ -969,6 +976,7 @@ mod tests {
                 current_view: ViewMode::Games,
                 preserved_games_page: None,
                 preserved_live_mode: false,
+                has_bracket_data: false,
                 page_input: String::new(),
                 last_page_input: Instant::now(),
                 calendar_cursor: None,
@@ -1011,6 +1019,18 @@ mod tests {
             state
         }
 
+        async fn type_page(&mut self, keys: &str) {
+            for key in keys.chars() {
+                self.press(KeyCode::Char(key), KeyModifiers::NONE).await;
+            }
+        }
+
+        fn on_not_found_page(&self) -> bool {
+            self.current_page
+                .as_ref()
+                .is_some_and(TeletextPage::is_not_found_page)
+        }
+
         async fn press(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
             let key_event = event::KeyEvent::new(code, modifiers);
             handle_key_event(self.params(&key_event)).await.unwrap()
@@ -1029,7 +1049,7 @@ mod tests {
                 current_view: &mut self.current_view,
                 preserved_games_page: &mut self.preserved_games_page,
                 preserved_live_mode: &mut self.preserved_live_mode,
-                has_bracket_data: false,
+                has_bracket_data: self.has_bracket_data,
                 page_input: &mut self.page_input,
                 last_page_input: &mut self.last_page_input,
                 calendar_cursor: &mut self.calendar_cursor,
@@ -1058,6 +1078,119 @@ mod tests {
             "the games page position is kept for coming back"
         );
         assert!(state.needs_refresh);
+    }
+
+    /// A games page scrolled to its second page.
+    fn games_page_on_second_page() -> TeletextPage {
+        let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA");
+        page.set_screen_height(24);
+        for _ in 0..60 {
+            page.add_error_message("rivi");
+        }
+        page.next_page();
+        assert_eq!(page.get_current_page(), 1);
+        page
+    }
+
+    #[tokio::test]
+    async fn test_221_leaves_not_found_page_in_games_view() {
+        let mut state = KeyEventState::new();
+        state.current_page = Some(games_page_on_second_page());
+
+        state.type_page("999").await;
+        assert!(state.on_not_found_page());
+        assert!(!state.needs_refresh);
+
+        state.type_page("998").await;
+        state.type_page("221").await;
+
+        assert!(state.needs_refresh, "221 must bring the games page back");
+        assert_eq!(
+            state.preserved_games_page,
+            Some(1),
+            "back to the games page that was on screen"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_refresh_on_not_found_page_fetches_the_games() {
+        let mut state = KeyEventState::new();
+        state.current_page = Some(games_page_on_second_page());
+        state.last_manual_refresh = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
+
+        state.type_page("999").await;
+        state.press(KeyCode::Char('r'), KeyModifiers::NONE).await;
+
+        assert!(state.needs_refresh);
+        assert_eq!(
+            state.preserved_games_page, None,
+            "a saved position would bring back the old games without a fetch"
+        );
+        assert_eq!(
+            state.current_page.map(|page| page.position_in_view()),
+            Some(1),
+            "the refresh opens the games page that was on screen"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_own_page_number_leaves_not_found_page_in_other_views() {
+        for (view, number) in [
+            (ViewMode::Standings { live_mode: true }, "222"),
+            (ViewMode::Bracket, "223"),
+            (ViewMode::Calendar, "224"),
+        ] {
+            let mut state = KeyEventState::in_calendar("2026-11-27", &[]);
+            state.has_bracket_data = true;
+            state.current_view = view;
+
+            state.type_page("999").await;
+            state.type_page(number).await;
+
+            assert!(state.needs_refresh, "{number} must bring its page back");
+            assert_eq!(state.current_view, view, "{number}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_own_page_number_does_nothing_when_its_page_is_shown() {
+        let mut state = KeyEventState::new();
+        state.current_page = Some(games_page_on_second_page());
+
+        state.type_page("221").await;
+
+        assert!(!state.needs_refresh);
+    }
+
+    #[tokio::test]
+    async fn test_not_found_page_position_is_not_a_games_page_position() {
+        let mut state = KeyEventState::new();
+        state.current_page = Some(games_page_on_second_page());
+
+        state.type_page("999").await;
+        state.press(KeyCode::Char('s'), KeyModifiers::NONE).await;
+
+        assert_eq!(state.preserved_games_page, Some(1));
+    }
+
+    #[tokio::test]
+    async fn test_leaving_standings_for_bracket_keeps_live_mode() {
+        for bracket_keys in ["p", "223"] {
+            let mut state = KeyEventState::new();
+            state.has_bracket_data = true;
+            state.current_view = ViewMode::Standings { live_mode: true };
+
+            state.type_page(bracket_keys).await;
+            assert_eq!(state.current_view, ViewMode::Bracket);
+            state.press(KeyCode::Char('s'), KeyModifiers::NONE).await;
+
+            assert_eq!(
+                state.current_view,
+                ViewMode::Standings { live_mode: true },
+                "{bracket_keys}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1266,6 +1399,28 @@ mod tests {
         state.press(KeyCode::Char('r'), KeyModifiers::NONE).await;
 
         assert!(!state.needs_refresh);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_manual_refresh_retries_a_failed_fetch() {
+        // The date and page that otherwise ignore 'r': nothing on them changes,
+        // but the games, or some of them, have not been fetched yet
+        for failed in [true, false] {
+            let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA");
+            page.set_auto_refresh_disabled(true);
+            if failed {
+                page.show_error_warning();
+            }
+            let mut state = KeyEventState::new();
+            state.current_page = Some(page);
+            state.current_date = Some("2025-01-15".to_string());
+            state.last_manual_refresh = Instant::now() - Duration::from_secs(20);
+
+            state.press(KeyCode::Char('r'), KeyModifiers::NONE).await;
+
+            assert_eq!(state.needs_refresh, failed);
+        }
     }
 
     #[tokio::test]

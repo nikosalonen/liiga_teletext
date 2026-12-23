@@ -36,15 +36,9 @@ pub(super) fn calculate_games_hash(games: &[GameData]) -> u64 {
             score.req_wins.hash(&mut hasher);
         }
 
-        // Hash only essential goal event fields for efficient change detection
-        // These fields capture the most important changes: new goals, score updates, and timing
-        for goal in &game.goal_events {
-            goal.scorer_player_id.hash(&mut hasher);
-            goal.minute.hash(&mut hasher);
-            goal.home_team_score.hash(&mut hasher);
-            goal.away_team_score.hash(&mut hasher);
-            goal.video_clip_url.hash(&mut hasher);
-        }
+        // Every goal field is shown, and the API corrects some of them later
+        // (scorer name, goal type, winning goal)
+        game.goal_events.hash(&mut hasher);
     }
 
     hasher.finish()
@@ -270,6 +264,37 @@ mod tests {
         let hash = calculate_games_hash(&games);
         // Should return a deterministic hash for empty data
         assert!(hash > 0);
+    }
+
+    #[test]
+    fn test_games_hash_changes_with_every_shown_goal_detail() {
+        // The API corrects these after the goal: a scorer name that failed to
+        // load, the goal type, and which goal won the game.
+        let mut game = make_game("TPS", "HIFK", "1-0", "runkosarja");
+        game.goal_events = vec![crate::testing_utils::TestDataBuilder::create_goal_event(
+            "Pelaaja 1",
+            5,
+            1,
+            0,
+            true,
+        )];
+        let hash_after = |edit: fn(&mut crate::data_fetcher::GoalEventData)| {
+            let mut game = game.clone();
+            edit(&mut game.goal_events[0]);
+            calculate_games_hash(&[game])
+        };
+        let original = hash_after(|_| {});
+
+        assert_ne!(
+            original,
+            hash_after(|goal| goal.scorer_name = "Koivu".into())
+        );
+        assert_ne!(
+            original,
+            hash_after(|goal| goal.goal_types = vec!["YV".into()])
+        );
+        assert_ne!(original, hash_after(|goal| goal.is_winning_goal ^= true));
+        assert_ne!(original, hash_after(|goal| goal.is_home_team ^= true));
     }
 
     #[test]

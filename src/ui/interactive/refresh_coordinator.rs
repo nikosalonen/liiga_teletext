@@ -9,12 +9,13 @@
 
 use crate::data_fetcher::api::calendar_api::SeasonCalendarFetch;
 use crate::data_fetcher::api::standings_api::fetch_standings;
+use crate::data_fetcher::models::DayGames;
 use crate::data_fetcher::models::standings::StandingsEntry;
-use crate::data_fetcher::{GameData, fetch_liiga_data, has_live_games_from_game_data};
+use crate::data_fetcher::{GameData, fetch_day_games, has_live_games_from_game_data};
 use crate::error::AppError;
 use crate::teletext_ui::{ScoreType, TeletextPage};
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing;
 
 use super::change_detection::{
@@ -25,7 +26,7 @@ use super::navigation_manager::{
     self, LoadingIndicatorConfig, PageCreationConfig, PageRestorationParams,
 };
 use super::refresh_manager::{
-    AutoRefreshParams, calculate_auto_refresh_interval, calculate_min_refresh_interval,
+    AutoRefreshParams, calculate_auto_refresh_interval, calculate_min_refresh_interval, retry_wait,
     should_trigger_auto_refresh,
 };
 use super::state_manager::{InteractiveState, ViewMode};
@@ -41,6 +42,8 @@ pub struct RefreshResult {
     pub games: Vec<GameData>,
     pub had_error: bool,
     pub fetched_date: String,
+    /// Retry with backoff: the refresh failed, or brought `games` that may not
+    /// be all of the date's games.
     pub should_retry: bool,
     pub new_page: Option<TeletextPage>,
     pub needs_render: bool,
@@ -64,6 +67,55 @@ pub struct DataFetchParams<'a> {
     /// preservation should be skipped because `last_games` belongs to the
     /// previous date and is not relevant.
     pub is_date_change: bool,
+    /// The page on screen has no games on it (see [`screen_lacks_games`]), so
+    /// fetched games need a new page even when they are the same as last time.
+    pub screen_lacks_games: bool,
+}
+
+/// Whether the screen has nothing of the games view on it: no page yet, only
+/// the loading screen or the "page not found" page, or a page left by another
+/// view. `entering_games_view` is true when that view was just closed, which
+/// also covers its error pages.
+fn screen_is_blank(state: &InteractiveState, entering_games_view: bool) -> bool {
+    entering_games_view
+        || state.current_page().is_none_or(|page| {
+            page.is_loading_page()
+                || page.is_not_found_page()
+                || page.is_calendar_page()
+                || page.is_standings_page()
+                || page.is_bracket_page()
+        })
+}
+
+/// Whether the screen shows no games: it is blank, or has a message instead
+/// (a failed fetch, a day without games).
+fn screen_lacks_games(state: &InteractiveState, entering_games_view: bool) -> bool {
+    screen_is_blank(state, entering_games_view)
+        || state
+            .current_page()
+            .is_some_and(TeletextPage::has_error_messages)
+}
+
+/// The games page number to open after a fetch: the one on screen when
+/// refreshing its date, the first one when moving to another date.
+fn games_page_to_keep(state: &InteractiveState) -> Option<usize> {
+    let page_number = state.preserved_page()?;
+    let same_date = state.change_detection.has_games_of(state.current_date());
+    Some(if same_date { page_number } else { 0 })
+}
+
+/// Turns fetched data into a page, unless that page is on screen already.
+/// On a first load it never is, even if the data was seen before.
+fn page_outcome(
+    data_changed: bool,
+    is_auto_refresh: bool,
+    build_page: impl FnOnce() -> TeletextPage,
+) -> PageRefreshOutcome {
+    if data_changed || !is_auto_refresh {
+        PageRefreshOutcome::Updated(Box::new(build_page()))
+    } else {
+        PageRefreshOutcome::Unchanged
+    }
 }
 
 /// Configuration for refresh cycle operations
@@ -105,17 +157,20 @@ fn page_for_blank_screen(
     config: &RefreshCycleConfig,
     entering_games_view: bool,
 ) -> Option<TeletextPage> {
-    // A calendar page still on screen after picking a day is blank too: it
-    // shows nothing of the games view.
-    let screen_is_blank = entering_games_view
-        || state
-            .current_page()
-            .is_none_or(|page| page.is_loading_page() || page.is_calendar_page());
-    if !screen_is_blank || result.new_page.is_some() {
+    if !screen_is_blank(state, entering_games_view) || result.new_page.is_some() {
         return None;
     }
 
     if result.had_error {
+        // The "page not found" page stays, with the warning in its footer. The
+        // games under it may still be at hand, and 221 brings them back.
+        let on_not_found_page = state
+            .current_page()
+            .is_some_and(TeletextPage::is_not_found_page);
+        if on_not_found_page && !entering_games_view {
+            return None;
+        }
+
         let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA")
             .with_video_links_disabled(config.disable_links)
             .with_compact_mode(config.compact_mode)
@@ -178,7 +233,7 @@ async fn rebuild_preserved_games_page(
         games,
         had_error: false,
         fetched_date,
-        should_retry: false,
+        should_retry: state.change_detection.last_games_incomplete(),
         new_page,
         needs_render: true,
         skip_change_detection: false,
@@ -193,32 +248,93 @@ fn should_discard_for_date_mismatch(current_date: &Option<String>, fetched_date:
         .is_some_and(|d| !d.trim().is_empty() && d.trim() != fetched_date.trim())
 }
 
+/// The result of a refresh that brought another date's games: the date on
+/// screen has none. Clears what an earlier failed refresh left on screen.
+fn discard_other_dates_games(
+    state: &mut InteractiveState,
+    config: &RefreshCycleConfig,
+    entering_games_view: bool,
+) -> RefreshResult {
+    let mut discarded = RefreshResult {
+        games: vec![],
+        had_error: false,
+        fetched_date: state.current_date().clone().unwrap_or_default(),
+        should_retry: false,
+        new_page: None,
+        needs_render: false,
+        skip_change_detection: true,
+    };
+    // "Haku epäonnistui" is no longer true, so it counts as a blank screen
+    let shows_failure = state
+        .current_page()
+        .is_some_and(|page| page.is_error_warning_active() && page.has_error_messages());
+    if let Some(page) = page_for_blank_screen(
+        state,
+        &discarded,
+        config,
+        entering_games_view || shows_failure,
+    ) {
+        discarded.new_page = Some(page);
+        discarded.needs_render = true;
+    }
+    // Hide the auto-refresh spinner that was shown before the fetch
+    if let Some(page) = state.current_page_mut() {
+        page.hide_auto_refresh_indicator();
+        page.hide_error_warning();
+        state.request_render();
+    }
+    discarded
+}
+
 /// Perform the network fetch for game data with timeout.
 /// This is a free function so it can be spawned as a background task,
 /// allowing the UI to animate the loading indicator while waiting.
+/// Returns `None` when the fetch failed.
 async fn fetch_games_with_timeout(
     current_date: Option<String>,
     timeout_duration: Duration,
-) -> (Vec<GameData>, bool, String, bool) {
-    let fetch_future = fetch_liiga_data(current_date.clone());
+) -> Option<DayGames> {
+    let fetch_future = fetch_day_games(current_date.clone());
 
     match tokio::time::timeout(timeout_duration, fetch_future).await {
-        Ok(Ok((games, fetched_date))) => {
-            tracing::debug!("Auto-refresh successful: fetched {} games", games.len());
-            (games, false, fetched_date, false)
+        Ok(Ok(day)) => {
+            tracing::debug!("Auto-refresh successful: fetched {} games", day.games.len());
+            Some(day)
         }
         Ok(Err(e)) => {
             log_fetch_error(&e, &current_date);
-            (Vec::new(), true, String::new(), true)
+            None
         }
         Err(_) => {
             tracing::warn!(
                 "Auto-refresh timeout after {}s, continuing with existing data",
                 timeout_duration.as_secs()
             );
-            (Vec::new(), true, String::new(), true)
+            None
         }
     }
+}
+
+/// Whether an incomplete fetch lost a game that is on screen. It then counts
+/// as a failed refresh, which keeps all games on screen with the warning.
+fn lacks_games_on_screen(state: &InteractiveState, day: &DayGames) -> bool {
+    let date = Some(day.date.trim().to_string());
+    if day.complete || *state.current_date() != date || !state.change_detection.has_games_of(&date)
+    {
+        return false;
+    }
+    let is_missing = |shown: &GameData| {
+        !day.games
+            .iter()
+            .any(|game| game.home_team == shown.home_team && game.away_team == shown.away_team)
+    };
+    let lacks_games = state.change_detection.last_games().iter().any(is_missing);
+    if lacks_games {
+        tracing::warn!(
+            "A tournament failed and its games are missing, keeping the games on screen"
+        );
+    }
+    lacks_games
 }
 
 /// Log fetch error details for debugging
@@ -271,19 +387,17 @@ fn log_fetch_error(e: &AppError, current_date: &Option<String>) {
 
 /// Animate the loading spinner on the current page while waiting for a background fetch task.
 /// Uses `tokio::select!` to alternate between checking the task and advancing the animation.
-type FetchResult = (Vec<GameData>, bool, String, bool);
-
 async fn animate_during_fetch(
     state: &mut InteractiveState,
-    handle: tokio::task::JoinHandle<FetchResult>,
-) -> FetchResult {
+    handle: tokio::task::JoinHandle<Option<DayGames>>,
+) -> Option<DayGames> {
     match super::indicators::animate_page_during_task(&mut state.ui.current_page, handle, None)
         .await
     {
         Ok(value) => value,
         Err(join_error) => {
             tracing::error!("Background fetch task failed: {join_error}");
-            (Vec::new(), true, String::new(), true)
+            None
         }
     }
 }
@@ -488,7 +602,8 @@ fn finish_page_refresh(
             RefreshResult::without_games(None, false)
         }
         PageRefreshOutcome::Updated(mut page) => {
-            if let Some(saved_page) = preserved_page {
+            // On a first load the preserved number belongs to another page
+            if is_auto_refresh && let Some(saved_page) = preserved_page {
                 page.set_current_page(saved_page);
             }
             RefreshResult::without_games(Some(*page), false)
@@ -535,19 +650,15 @@ fn finish_calendar_refresh(
         Some(SeasonCalendarFetch { calendar, complete }) => {
             incomplete = !complete;
             let changed = state.change_detection.update_calendar(calendar.clone());
-            // A first load has no calendar on screen yet, even when the
-            // season is the same as the one stored
-            if changed || !is_auto_refresh {
-                PageRefreshOutcome::Updated(Box::new(navigation_manager::create_calendar_page(
+            page_outcome(changed, is_auto_refresh, || {
+                navigation_manager::create_calendar_page(
                     &calendar,
                     cursor,
                     disable_links,
                     terminal_width,
                     terminal_height,
-                )))
-            } else {
-                PageRefreshOutcome::Unchanged
-            }
+                )
+            })
         }
     };
 
@@ -608,6 +719,78 @@ fn mark_live_teams_from_games(standings: &mut [StandingsEntry], games: &[GameDat
     }
 }
 
+/// How long to wait before asking again after a failed bracket check.
+const BRACKET_CHECK_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Finds out whether there is a playoff bracket to show, which turns on the
+/// `p` key and page 223. Runs in the background, so a slow or failing schedule
+/// endpoint doesn't hold up the games, and tries again until it gets an answer.
+struct BracketCheck {
+    state: BracketCheckState,
+}
+
+enum BracketCheckState {
+    /// Start a check at this time
+    Due(Instant),
+    /// The task returns `None` when the fetch failed
+    Running(tokio::task::JoinHandle<Option<bool>>),
+    Done,
+}
+
+impl BracketCheck {
+    fn new(start_at: Instant) -> Self {
+        Self {
+            state: BracketCheckState::Due(start_at),
+        }
+    }
+
+    /// Starts the check when it is due, and returns its answer once it has
+    /// one. Never waits for the task.
+    async fn poll(
+        &mut self,
+        now: Instant,
+        spawn_check: impl FnOnce() -> tokio::task::JoinHandle<Option<bool>>,
+    ) -> Option<bool> {
+        match &mut self.state {
+            BracketCheckState::Due(start_at) if now >= *start_at => {
+                self.state = BracketCheckState::Running(spawn_check());
+                None
+            }
+            BracketCheckState::Running(task) if task.is_finished() => {
+                let answer = task.await.ok().flatten();
+                self.state = match answer {
+                    Some(_) => BracketCheckState::Done,
+                    None => BracketCheckState::Due(now + BRACKET_CHECK_RETRY_INTERVAL),
+                };
+                answer
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Asks the API whether there is a bracket to show, or returns `None` when it
+/// can't be reached.
+async fn fetch_bracket_availability() -> Option<bool> {
+    let config = crate::config::Config::load_if_configured().await.ok()??;
+    let timeout = crate::constants::http_timeout_with_margin(config.http_timeout_seconds);
+    let fetch = crate::data_fetcher::api::bracket_api::fetch_playoff_bracket(&config);
+    match tokio::time::timeout(timeout, fetch).await {
+        Ok(Ok(bracket)) => {
+            tracing::info!("Bracket data check: has_data={}", bracket.has_data);
+            Some(bracket.has_data)
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("Bracket data check failed, trying again later: {e}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("Bracket data check timed out, trying again later");
+            None
+        }
+    }
+}
+
 /// Coordinates all refresh operations for the interactive UI
 pub struct RefreshCoordinator {
     cache_config: CacheMonitoringConfig,
@@ -615,8 +798,7 @@ pub struct RefreshCoordinator {
     /// previous games existed.  After a threshold we stop treating the empty
     /// response as transient so stale data is not shown indefinitely.
     consecutive_transient_empty: u32,
-    /// Whether the one-time bracket availability check has been performed.
-    bracket_checked: bool,
+    bracket_check: BracketCheck,
 }
 
 impl RefreshCoordinator {
@@ -625,7 +807,27 @@ impl RefreshCoordinator {
         Self {
             cache_config: CacheMonitoringConfig::default(),
             consecutive_transient_empty: 0,
-            bracket_checked: false,
+            bracket_check: BracketCheck::new(Instant::now()),
+        }
+    }
+
+    /// Moves the background bracket check along, and turns on the bracket keys
+    /// when it finds a bracket. Call this on every round of the main loop.
+    pub async fn poll_bracket_check(&mut self, state: &mut InteractiveState) {
+        let Some(has_data) = self
+            .bracket_check
+            .poll(
+                Instant::now(),
+                || tokio::spawn(fetch_bracket_availability()),
+            )
+            .await
+        else {
+            return;
+        };
+        state.navigation.has_bracket_data = has_data;
+        if let Some(page) = state.current_page_mut() {
+            page.set_has_bracket_data(has_data);
+            state.request_render();
         }
     }
 
@@ -655,23 +857,15 @@ impl RefreshCoordinator {
                 ViewMode::Standings { live_mode: true }
             );
             let is_bracket = matches!(state.current_view(), ViewMode::Bracket | ViewMode::Calendar);
-            let (auto_refresh_interval, game_count_for_min_interval) = if is_standings_live {
-                (
-                    Duration::from_secs(crate::constants::refresh::LIVE_GAMES_INTERVAL_SECONDS),
-                    0,
-                )
+            let auto_refresh_interval = if is_standings_live {
+                Duration::from_secs(crate::constants::refresh::LIVE_GAMES_INTERVAL_SECONDS)
             } else if is_bracket {
-                (Duration::from_secs(60), 0)
+                Duration::from_secs(60)
             } else {
-                (
-                    calculate_auto_refresh_interval(state.change_detection.last_games()),
-                    state.change_detection.last_games().len(),
-                )
+                calculate_auto_refresh_interval(state.change_detection.last_games())
             };
-            let min_interval_between_refreshes = calculate_min_refresh_interval(
-                game_count_for_min_interval,
-                config.min_refresh_interval,
-            );
+            let min_interval_between_refreshes =
+                calculate_min_refresh_interval(config.min_refresh_interval);
 
             // Debug logging for backoff enforcement
             if state.adaptive_polling.retry_backoff() > Duration::from_secs(0) {
@@ -697,7 +891,10 @@ impl RefreshCoordinator {
                 auto_refresh_interval,
                 min_interval_between_refreshes,
                 last_rate_limit_hit: state.adaptive_polling.last_backoff_hit(),
-                rate_limit_backoff: state.adaptive_polling.retry_backoff(),
+                rate_limit_backoff: retry_wait(
+                    state.adaptive_polling.retry_backoff(),
+                    config.min_refresh_interval,
+                ),
                 retry_pending: !state.adaptive_polling.retry_backoff().is_zero(),
                 current_date: state.current_date(),
             })
@@ -790,8 +987,9 @@ impl RefreshCoordinator {
 
         // Handle page creation/restoration based on data changes and errors
         // Always create a page if we have no games (to show the error message with navigation hints)
-        // or if data changed and there was no error.
-        if (data_changed || games.is_empty()) && !had_error {
+        // or if data changed and there was no error. Unchanged games need a page too
+        // when the screen doesn't show them.
+        if (data_changed || games.is_empty() || params.screen_lacks_games) && !had_error {
             if let Some(page) = navigation_manager::create_or_restore_page(PageCreationConfig {
                 games: &games,
                 disable_links: params.disable_links,
@@ -851,25 +1049,7 @@ impl RefreshCoordinator {
 
         // Always preserve the current page number before refresh, regardless of loading screen
         if let Some(page) = state.current_page() {
-            state.preserve_page(page.get_current_page());
-        }
-
-        // One-time check for bracket data availability
-        if !self.bracket_checked {
-            self.bracket_checked = true;
-            if let Ok(config) = crate::config::Config::load().await {
-                let timeout =
-                    crate::constants::http_timeout_with_margin(config.http_timeout_seconds);
-                if let Ok(Ok(bracket)) = tokio::time::timeout(
-                    timeout,
-                    crate::data_fetcher::api::bracket_api::fetch_playoff_bracket(&config),
-                )
-                .await
-                {
-                    state.navigation.has_bracket_data = bracket.has_data;
-                    tracing::info!("Bracket data check: has_data={}", bracket.has_data);
-                }
-            }
+            state.preserve_page(page.position_in_view());
         }
 
         // Branch on view mode. Standings and Bracket are league-wide (not date-scoped),
@@ -896,6 +1076,7 @@ impl RefreshCoordinator {
         // Coming back to the games view from another view: rebuild the games
         // page without a fetch when the games of its date are at hand
         let entering_games_view = state.navigation.preserved_games_page.is_some();
+        let lacks_games = screen_lacks_games(state, entering_games_view);
         if let Some(result) = rebuild_preserved_games_page(state, config).await {
             return Ok(result);
         }
@@ -936,8 +1117,13 @@ impl RefreshCoordinator {
         ));
 
         // Animate the spinner while waiting for the fetch to complete
-        let (games, had_error, raw_fetched_date, should_retry) =
-            animate_during_fetch(state, fetch_handle).await;
+        let fetched = animate_during_fetch(state, fetch_handle)
+            .await
+            .filter(|day| !lacks_games_on_screen(state, day));
+        let had_error = fetched.is_none();
+        let should_retry = fetched.as_ref().is_none_or(|day| !day.complete);
+        let (games, raw_fetched_date) =
+            fetched.map(|day| (day.games, day.date)).unwrap_or_default();
         // Normalize the fetched date at the boundary to prevent whitespace
         // from poisoning current_date or causing spurious date-mismatch discards.
         let fetched_date = raw_fetched_date.trim().to_string();
@@ -951,8 +1137,9 @@ impl RefreshCoordinator {
                     disable_links: config.disable_links,
                     compact_mode: config.compact_mode,
                     wide_mode: config.wide_mode,
-                    preserved_page_for_restoration: state.preserved_page(),
+                    preserved_page_for_restoration: games_page_to_keep(state),
                     is_date_change,
+                    screen_lacks_games: lacks_games,
                 },
                 games,
                 had_error,
@@ -975,27 +1162,11 @@ impl RefreshCoordinator {
                     result.fetched_date,
                     state.current_date()
                 );
-                // Hide the auto-refresh spinner that was shown before the fetch
-                if let Some(page) = state.current_page_mut() {
-                    page.hide_auto_refresh_indicator();
-                    state.request_render();
-                }
-                let mut discarded = RefreshResult {
-                    games: vec![],
-                    had_error: false,
-                    fetched_date: state.current_date().clone().unwrap_or_default(),
-                    should_retry: false,
-                    new_page: None,
-                    needs_render: false,
-                    skip_change_detection: true,
-                };
-                if let Some(page) =
-                    page_for_blank_screen(state, &discarded, config, entering_games_view)
-                {
-                    discarded.new_page = Some(page);
-                    discarded.needs_render = true;
-                }
-                return Ok(discarded);
+                return Ok(discard_other_dates_games(
+                    state,
+                    config,
+                    entering_games_view,
+                ));
             }
             state.set_current_date(Some(result.fetched_date.clone()));
             tracing::debug!("Updated current_date to: {:?}", state.current_date());
@@ -1044,20 +1215,17 @@ impl RefreshCoordinator {
                     mark_live_teams_from_games(&mut standings, last_games);
                 }
                 let new_hash = calculate_standings_hash(&standings, &playoffs_lines, live_mode);
-                if state.change_detection.update_standings_hash(new_hash) {
-                    PageRefreshOutcome::Updated(Box::new(
-                        navigation_manager::create_standings_page(
-                            &standings,
-                            &playoffs_lines,
-                            live_mode,
-                            config.disable_links,
-                            config.compact_mode,
-                            config.wide_mode,
-                        ),
-                    ))
-                } else {
-                    PageRefreshOutcome::Unchanged
-                }
+                let changed = state.change_detection.update_standings_hash(new_hash);
+                page_outcome(changed, is_auto_refresh, || {
+                    navigation_manager::create_standings_page(
+                        &standings,
+                        &playoffs_lines,
+                        live_mode,
+                        config.disable_links,
+                        config.compact_mode,
+                        config.wide_mode,
+                    )
+                })
             }
         };
 
@@ -1096,8 +1264,8 @@ impl RefreshCoordinator {
     ) -> Result<RefreshResult, AppError> {
         tracing::info!("Fetching bracket data");
 
-        let is_auto_refresh =
-            state.current_page().is_some() && state.change_detection.last_bracket_hash().is_some();
+        let is_auto_refresh = state.current_page().is_some_and(|p| p.is_bracket_page())
+            && state.change_detection.last_bracket_hash().is_some();
 
         let fetched = fetch_with_progress(
             state,
@@ -1116,19 +1284,17 @@ impl RefreshCoordinator {
             Some(bracket) => {
                 tracing::info!("Bracket fetched: has_data={}", bracket.has_data);
                 state.navigation.has_bracket_data = bracket.has_data;
-                if state
+                let changed = state
                     .change_detection
-                    .update_bracket(&bracket, (terminal_width, terminal_height))
-                {
-                    PageRefreshOutcome::Updated(Box::new(navigation_manager::create_bracket_page(
+                    .update_bracket(&bracket, (terminal_width, terminal_height));
+                page_outcome(changed, is_auto_refresh, || {
+                    navigation_manager::create_bracket_page(
                         &bracket,
                         config.disable_links,
                         terminal_width,
                         terminal_height,
-                    )))
-                } else {
-                    PageRefreshOutcome::Unchanged
-                }
+                    )
+                })
             }
         };
 
@@ -1276,11 +1442,16 @@ impl RefreshCoordinator {
             tracing::debug!("No data changes detected, skipping UI update");
         }
 
-        // The fetch succeeded, so clear any warning left by an earlier failure
+        // Warn when some games may be missing. Otherwise clear any warning left
+        // by an earlier failure.
         if let Some(page) = state.current_page_mut()
-            && page.is_error_warning_active()
+            && page.is_error_warning_active() != result.should_retry
         {
-            page.hide_error_warning();
+            if result.should_retry {
+                page.show_error_warning();
+            } else {
+                page.hide_error_warning();
+            }
             state.request_render();
             needs_state_render = true;
         }
@@ -1290,6 +1461,9 @@ impl RefreshCoordinator {
         // A successful games refresh has set current_date to the fetched date
         let games_date = state.current_date().clone();
         state.change_detection.set_last_games_date(games_date);
+        state
+            .change_detection
+            .set_last_games_incomplete(result.should_retry);
 
         // Hide auto-refresh spinner after fetch completes
         if let Some(page) = state.current_page_mut()
@@ -1505,6 +1679,7 @@ mod tests {
             wide_mode: false,
             preserved_page_for_restoration: None,
             is_date_change: false,
+            screen_lacks_games: false,
         };
 
         assert_eq!(params.current_date, &Some("2024-01-15".to_string()));
@@ -1599,13 +1774,11 @@ mod tests {
     }
 
     #[test]
-    fn test_standings_live_mode_not_clamped_by_game_count() {
-        // When last_games has 6+ entries the game-count-based min interval would be 30s,
-        // which must NOT clamp the 15s live-standings interval.
+    fn test_live_interval_is_the_same_on_a_full_round() {
+        // Live games are refreshed every 15 seconds however many there are
         let mut state = InteractiveState::new(Some("2099-03-13".to_string()));
         state.clear_refresh_flag();
 
-        // Seed 6 games so calculate_min_refresh_interval would return 30s for games view
         let teams = [
             ("TPS", "HIFK"),
             ("Ilves", "Lukko"),
@@ -1616,29 +1789,90 @@ mod tests {
         ];
         let games: Vec<_> = teams
             .iter()
-            .map(|(h, a)| crate::testing_utils::TestDataBuilder::create_basic_game(h, a))
+            .map(|(h, a)| {
+                let mut game = crate::testing_utils::TestDataBuilder::create_basic_game(h, a);
+                game.score_type = crate::teletext_ui::ScoreType::Ongoing;
+                game
+            })
             .collect();
         let hash = calculate_games_hash(&games);
         state.change_detection.update_state(games, hash);
-        assert_eq!(state.change_detection.last_games().len(), 6);
 
-        state.toggle_view(); // Games -> Standings { live_mode: false }
-        state.toggle_live_mode(); // Standings { live_mode: true }
-        state.clear_refresh_flag();
-
-        let config = RefreshCycleConfig {
-            min_refresh_interval: None,
+        let config = |min_refresh_interval| RefreshCycleConfig {
+            min_refresh_interval,
             disable_links: false,
             compact_mode: false,
             wide_mode: false,
         };
         let coordinator = RefreshCoordinator::new();
-
-        // 16s ago should trigger (15s live interval, min_interval must not clamp to 30s)
         state.timers.last_auto_refresh = std::time::Instant::now()
             .checked_sub(Duration::from_secs(16))
             .unwrap();
-        assert!(coordinator.should_trigger_refresh(&state, &config));
+
+        assert!(coordinator.should_trigger_refresh(&state, &config(None)));
+        assert!(
+            !coordinator.should_trigger_refresh(&state, &config(Some(30))),
+            "--min-refresh-interval still limits it"
+        );
+
+        state.toggle_view(); // Games -> Standings { live_mode: false }
+        state.toggle_live_mode(); // Standings { live_mode: true }
+        state.clear_refresh_flag();
+        assert!(coordinator.should_trigger_refresh(&state, &config(None)));
+    }
+
+    #[tokio::test]
+    async fn test_bracket_check_runs_in_the_background_and_reports_once() {
+        let start = Instant::now();
+        let mut check = BracketCheck::new(start);
+        let (answer, wait_for_answer) = tokio::sync::oneshot::channel::<bool>();
+
+        let running = check
+            .poll(start, || tokio::spawn(async { wait_for_answer.await.ok() }))
+            .await;
+        assert_eq!(running, None, "the check must not hold up the first games");
+
+        answer.send(true).unwrap();
+        assert_eq!(finish_bracket_check(&mut check, start).await, Some(true));
+
+        let later = start + Duration::from_secs(3600);
+        let after = check
+            .poll(later, || unreachable!("the answer is known"))
+            .await;
+        assert_eq!(after, None);
+    }
+
+    #[tokio::test]
+    async fn test_failed_bracket_check_is_retried_after_a_pause() {
+        let start = Instant::now();
+        let mut check = BracketCheck::new(start);
+        check.poll(start, || tokio::spawn(async { None })).await;
+        assert_eq!(finish_bracket_check(&mut check, start).await, None);
+
+        let too_early = start + BRACKET_CHECK_RETRY_INTERVAL - Duration::from_secs(1);
+        check
+            .poll(too_early, || unreachable!("retried too early"))
+            .await;
+
+        let retry_at = start + BRACKET_CHECK_RETRY_INTERVAL;
+        check
+            .poll(retry_at, || tokio::spawn(async { Some(false) }))
+            .await;
+        assert_eq!(
+            finish_bracket_check(&mut check, retry_at).await,
+            Some(false),
+            "a season without a bracket is an answer too"
+        );
+    }
+
+    /// Lets the running check's task finish, then polls the check.
+    async fn finish_bracket_check(check: &mut BracketCheck, now: Instant) -> Option<bool> {
+        while matches!(&check.state, BracketCheckState::Running(task) if !task.is_finished()) {
+            tokio::task::yield_now().await;
+        }
+        check
+            .poll(now, || unreachable!("the check is running already"))
+            .await
     }
 
     #[test]
@@ -2110,6 +2344,7 @@ mod tests {
                 wide_mode: false,
                 preserved_page_for_restoration: None,
                 is_date_change: false,
+                screen_lacks_games: false,
             };
 
             let result = coordinator
@@ -2297,6 +2532,7 @@ mod tests {
             wide_mode: false,
             preserved_page_for_restoration: None,
             is_date_change: false,
+            screen_lacks_games: false,
         };
 
         // First empty response — should preserve existing games
@@ -2331,6 +2567,7 @@ mod tests {
             wide_mode: false,
             preserved_page_for_restoration: None,
             is_date_change: false,
+            screen_lacks_games: false,
         };
 
         // Empty response with error — should NOT enter transient-empty branch;
@@ -2365,6 +2602,7 @@ mod tests {
                 wide_mode: false,
                 preserved_page_for_restoration: None,
                 is_date_change: false,
+                screen_lacks_games: false,
             };
             let result = coordinator
                 .process_fetched_data(params, vec![], false, "2025-03-13".to_string(), false)
@@ -2383,6 +2621,7 @@ mod tests {
             wide_mode: false,
             preserved_page_for_restoration: None,
             is_date_change: false,
+            screen_lacks_games: false,
         };
         let result = coordinator
             .process_fetched_data(params, vec![], false, "2025-03-13".to_string(), false)
@@ -2415,6 +2654,7 @@ mod tests {
                 wide_mode: false,
                 preserved_page_for_restoration: None,
                 is_date_change: false,
+                screen_lacks_games: false,
             };
             coordinator
                 .process_fetched_data(params, vec![], false, "2025-03-13".to_string(), false)
@@ -2435,6 +2675,7 @@ mod tests {
             wide_mode: false,
             preserved_page_for_restoration: None,
             is_date_change: false,
+            screen_lacks_games: false,
         };
         coordinator
             .process_fetched_data(params, new_games, false, "2025-03-13".to_string(), false)
@@ -2460,6 +2701,7 @@ mod tests {
             wide_mode: false,
             preserved_page_for_restoration: None,
             is_date_change: true,
+            screen_lacks_games: false,
         };
         let result = coordinator
             .process_fetched_data(params, vec![], false, "2025-03-14".to_string(), false)
@@ -2472,6 +2714,292 @@ mod tests {
         );
         assert!(!result.skip_change_detection);
         assert_eq!(coordinator.consecutive_transient_empty, 0);
+    }
+
+    /// Fetches the games already on `last_games` again and returns the page
+    /// that brings, if any.
+    async fn page_for_unchanged_games(screen_lacks_games: bool) -> Option<TeletextPage> {
+        let current_date = Some("2099-03-13".to_string());
+        let games = vec![crate::testing_utils::TestDataBuilder::create_basic_game(
+            "TPS", "HIFK",
+        )];
+        let params = DataFetchParams {
+            current_date: &current_date,
+            last_games: &games,
+            disable_links: true,
+            compact_mode: false,
+            wide_mode: false,
+            preserved_page_for_restoration: Some(0),
+            is_date_change: false,
+            screen_lacks_games,
+        };
+        RefreshCoordinator::new()
+            .process_fetched_data(
+                params,
+                games.clone(),
+                false,
+                "2099-03-13".to_string(),
+                false,
+            )
+            .await
+            .unwrap()
+            .new_page
+    }
+
+    #[tokio::test]
+    async fn test_unchanged_games_bring_a_page_only_when_the_screen_lacks_them() {
+        // Picking a day in the calendar after another day's fetch failed: the
+        // games are the ones fetched last, but the calendar is on screen.
+        assert!(page_for_unchanged_games(true).await.is_some());
+        assert!(page_for_unchanged_games(false).await.is_none());
+    }
+
+    #[test]
+    fn test_pages_that_lack_games() {
+        let mut state = InteractiveState::new(None);
+        assert!(screen_lacks_games(&state, false), "no page yet");
+
+        let mut calendar = blank_screen_test_page();
+        calendar.set_calendar_page(true);
+        let mut loading = blank_screen_test_page();
+        loading.set_is_loading_page(true);
+        let not_found = navigation_manager::create_page_not_found_page(999, 0);
+        for page in [calendar, loading, not_found, error_page_for_test()] {
+            state.set_current_page(page);
+            assert!(screen_lacks_games(&state, false), "{state:?}");
+        }
+
+        state.set_current_page(blank_screen_test_page());
+        assert!(!screen_lacks_games(&state, false));
+        assert!(screen_lacks_games(&state, true), "left by another view");
+    }
+
+    #[test]
+    fn test_not_found_page_is_replaced_on_a_day_without_games() {
+        let mut state = InteractiveState::new(Some("2026-09-28".to_string()));
+        state.set_current_page(navigation_manager::create_page_not_found_page(999, 0));
+
+        let page = page_for_blank_screen(
+            &state,
+            &empty_result(false),
+            &blank_screen_test_config(),
+            false,
+        )
+        .expect("the not-found page shows nothing of the games view");
+
+        assert!(page.has_error_message("Ei otteluita päivälle"));
+    }
+
+    #[test]
+    fn test_failed_refresh_leaves_not_found_page_on_screen() {
+        // An error page here would hide the last good games: 221 brings them
+        // back from the not-found page, but does nothing on an error page
+        let mut state = InteractiveState::new(Some("2026-09-28".to_string()));
+        state.set_current_page(navigation_manager::create_page_not_found_page(999, 0));
+        let config = blank_screen_test_config();
+
+        assert!(page_for_blank_screen(&state, &empty_result(true), &config, false).is_none());
+
+        // 221 was typed, but there were no games to bring back
+        let page = page_for_blank_screen(&state, &empty_result(true), &config, true)
+            .expect("the games view needs a page of its own");
+        assert!(page.has_error_message("Otteluiden haku epäonnistui."));
+    }
+
+    /// The games view of 2026-04-12 with the games of `home_teams` on screen.
+    fn state_with_games_of(home_teams: &[&str]) -> InteractiveState {
+        let mut state = InteractiveState::new(Some("2026-04-12".to_string()));
+        state.set_current_page(blank_screen_test_page());
+        let result = RefreshResult {
+            fetched_date: "2026-04-12".to_string(),
+            games: games_of(home_teams),
+            skip_change_detection: false,
+            ..empty_result(false)
+        };
+        RefreshCoordinator::new().process_refresh_results(&mut state, &result);
+        state
+    }
+
+    fn games_of(home_teams: &[&str]) -> Vec<GameData> {
+        home_teams
+            .iter()
+            .map(|home| crate::testing_utils::TestDataBuilder::create_basic_game(home, "HIFK"))
+            .collect()
+    }
+
+    #[test]
+    fn test_incomplete_fetch_must_not_drop_games_on_screen() {
+        let day = |home_teams: &[&str], date: &str, complete| DayGames {
+            games: games_of(home_teams),
+            date: date.to_string(),
+            complete,
+        };
+        let state = state_with_games_of(&["TPS", "Lukko"]);
+
+        assert!(lacks_games_on_screen(
+            &state,
+            &day(&["TPS"], "2026-04-12", false)
+        ));
+        assert!(
+            !lacks_games_on_screen(&state, &day(&["TPS"], "2026-04-12", true)),
+            "a complete fetch may drop a game, such as a postponed one"
+        );
+        assert!(
+            !lacks_games_on_screen(
+                &state,
+                &day(&["Lukko", "TPS", "Ilves"], "2026-04-12", false)
+            ),
+            "nothing on screen is missing"
+        );
+        assert!(
+            !lacks_games_on_screen(&state, &day(&["TPS"], "2026-04-13", false)),
+            "the games on screen are of another date"
+        );
+    }
+
+    #[test]
+    fn test_incomplete_games_are_shown_with_the_warning_and_retried() {
+        let coordinator = RefreshCoordinator::new();
+        let mut state = state_with_games_of(&["TPS"]);
+        let mut result = RefreshResult {
+            fetched_date: "2026-04-12".to_string(),
+            games: games_of(&["TPS", "Lukko"]),
+            should_retry: true,
+            skip_change_detection: false,
+            ..empty_result(false)
+        };
+
+        coordinator.process_refresh_results(&mut state, &result);
+        assert_eq!(state.change_detection.last_games().len(), 2);
+        assert!(state.current_page().unwrap().is_error_warning_active());
+
+        result.should_retry = false;
+        coordinator.process_refresh_results(&mut state, &result);
+        assert!(!state.current_page().unwrap().is_error_warning_active());
+    }
+
+    #[tokio::test]
+    async fn test_coming_back_to_incomplete_games_keeps_retrying() {
+        // Without the retry, a day whose fetched games are all scheduled for
+        // later would not be refreshed, and the missing games never show up
+        for missing_games in [true, false] {
+            let mut state = state_with_games_of(&["TPS"]);
+            let result = RefreshResult {
+                fetched_date: "2026-04-12".to_string(),
+                games: games_of(&["TPS"]),
+                should_retry: missing_games,
+                skip_change_detection: false,
+                ..empty_result(false)
+            };
+            RefreshCoordinator::new().process_refresh_results(&mut state, &result);
+            state.navigation.preserved_games_page = Some(0);
+
+            let rebuilt = rebuild_preserved_games_page(&mut state, &blank_screen_test_config())
+                .await
+                .expect("the games of the date are at hand");
+
+            assert_eq!(rebuilt.should_retry, missing_games);
+        }
+    }
+
+    #[test]
+    fn test_error_page_goes_away_when_the_day_turns_out_to_have_no_games() {
+        let config = blank_screen_test_config();
+        let coordinator = RefreshCoordinator::new();
+        let mut state = InteractiveState::new(Some("2026-09-28".to_string()));
+        let failed = RefreshResult {
+            skip_change_detection: false,
+            ..empty_result(true)
+        };
+        let error_page = page_for_blank_screen(&state, &failed, &config, false).unwrap();
+        state.set_current_page(error_page);
+        coordinator.process_refresh_results(&mut state, &failed);
+
+        // The API answers again, with the games of the next game day
+        let page = discard_other_dates_games(&mut state, &config, false)
+            .new_page
+            .expect("the error page is out of date");
+        assert!(page.has_error_message("Ei otteluita päivälle"));
+
+        state.set_current_page(page);
+        assert!(
+            discard_other_dates_games(&mut state, &config, false)
+                .new_page
+                .is_none(),
+            "the page is right already"
+        );
+    }
+
+    #[test]
+    fn test_warning_goes_away_when_another_dates_games_are_discarded() {
+        let mut state = state_with_games_of(&["TPS"]);
+        state.current_page_mut().unwrap().show_error_warning();
+
+        let result = discard_other_dates_games(&mut state, &blank_screen_test_config(), false);
+
+        assert!(result.new_page.is_none());
+        assert!(!state.current_page().unwrap().is_error_warning_active());
+    }
+
+    #[test]
+    fn test_games_page_number_is_kept_only_for_the_same_date() {
+        let mut state = InteractiveState::new(Some("2026-12-28".to_string()));
+        assert_eq!(games_page_to_keep(&state), None, "no page before");
+
+        let game = crate::testing_utils::TestDataBuilder::create_basic_game("TPS", "HIFK");
+        state.change_detection.update_state(vec![game], 1);
+        state
+            .change_detection
+            .set_last_games_date(Some("2026-12-28".to_string()));
+        state.preserve_page(1);
+        assert_eq!(games_page_to_keep(&state), Some(1));
+
+        state.set_current_date(Some("2026-12-30".to_string()));
+        assert_eq!(
+            games_page_to_keep(&state),
+            Some(0),
+            "a new date opens on its first page"
+        );
+    }
+
+    #[test]
+    fn test_first_load_shows_the_page_even_when_data_is_unchanged() {
+        // Back from the "page not found" page: the standings were fetched
+        // before, but they are not on screen.
+        let outcome = page_outcome(false, false, standings_page_with_spinner);
+        assert!(matches!(outcome, PageRefreshOutcome::Updated(_)));
+
+        let outcome = page_outcome(false, true, || unreachable!("already on screen"));
+        assert!(matches!(outcome, PageRefreshOutcome::Unchanged));
+    }
+
+    #[test]
+    fn test_page_number_of_the_previous_view_is_not_used_on_first_load() {
+        for (is_auto_refresh, expected) in [(false, 0), (true, 1)] {
+            let mut state = InteractiveState::new(None);
+            let mut page = standings_page_with_spinner();
+            page.set_screen_height(24);
+            for _ in 0..60 {
+                page.add_error_message("rivi");
+            }
+            // The height limit has to apply for the page to split
+            let page = page.with_ignore_height_limit(false);
+
+            let result = finish_page_refresh(
+                &mut state,
+                is_auto_refresh,
+                PageRefreshOutcome::Updated(Box::new(page)),
+                TeletextPage::is_standings_page,
+                || unreachable!("no error page after a successful fetch"),
+                Some(1),
+            );
+
+            assert_eq!(
+                result.new_page.expect("new page").get_current_page(),
+                expected,
+                "auto-refresh: {is_auto_refresh}"
+            );
+        }
     }
 
     fn standings_page_with_spinner() -> TeletextPage {

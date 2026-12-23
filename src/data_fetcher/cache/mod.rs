@@ -292,10 +292,10 @@ pub fn schedule_cache_ttl(
         }
         // Window still ahead: expire the entry no later than when it opens
         let until_window = -STARTING_SOON_LEAD - since_start;
-        if let Ok(secs) = u64::try_from(until_window.num_seconds())
-            && secs > 0
-        {
-            ttl = ttl.min(secs);
+        if until_window > chrono::TimeDelta::zero() {
+            // Less than a second to go counts as one: rounding it down to 0
+            // must not leave the entry on the full default TTL
+            ttl = ttl.min(until_window.num_seconds().max(1).unsigned_abs());
         }
     }
     ttl
@@ -520,6 +520,13 @@ mod schedule_ttl_tests {
         let response = response_with_game(START, false, false);
         assert_eq!(ttl_at(&response, at(15, 24, 0)), 60);
         assert_eq!(ttl_at(&response, at(15, 24, 59)), 1);
+    }
+
+    #[test]
+    fn fetch_less_than_a_second_before_the_window_expires_when_it_opens() {
+        let response = response_with_game(START, false, false);
+        let now = at(15, 24, 59) + chrono::TimeDelta::milliseconds(500);
+        assert_eq!(ttl_at(&response, now), 1);
     }
 
     #[test]

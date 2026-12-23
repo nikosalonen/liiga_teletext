@@ -22,13 +22,25 @@ const DEFAULT_LOG_FILE_NAME: &str = "liiga_teletext.log";
 /// that must be kept alive for the duration of the program to ensure proper
 /// log flushing.
 pub async fn setup_logging(args: &Args) -> Result<(String, WorkerGuard), AppError> {
-    // Try to load config to get log file path if specified
-    let config_log_path = Config::load()
+    // The environment variable is read here because without a config file and
+    // an API domain there is no config to apply it to
+    let env_log_path = std::env::var("LIIGA_LOG_FILE")
+        .ok()
+        .filter(|path| !path.is_empty());
+    // Try to load config to get log file path if specified. This runs for every
+    // command, so it must not ask for the API domain: the commands that need
+    // it load the config themselves.
+    let config_log_path = Config::load_if_configured()
         .await
         .ok()
+        .flatten()
         .and_then(|config| config.log_file_path);
 
-    let custom_log_path = args.log_file.as_deref().or(config_log_path.as_deref());
+    let custom_log_path = args
+        .log_file
+        .as_deref()
+        .or(env_log_path.as_deref())
+        .or(config_log_path.as_deref());
     let (log_dir, log_file_name) = log_location(custom_log_path, &Config::get_log_dir_path());
 
     // Create log directory if it doesn't exist

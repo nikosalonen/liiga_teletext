@@ -6,7 +6,7 @@ use crate::error::AppError;
 use chrono::{Datelike, Utc};
 use futures;
 use reqwest::Client;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -71,6 +71,29 @@ impl TournamentType {
 static UNAVAILABLE_TOURNAMENTS: LazyLock<RwLock<HashMap<String, Instant>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
+/// Tournaments whose endpoint has answered since the app started, keyed like
+/// `UNAVAILABLE_TOURNAMENTS`. These are published, so when one fails it is an
+/// outage: it is never negative-cached, gets the full retry budget, and is an
+/// error when no other tournament has games on the date.
+static ANSWERED_TOURNAMENTS: LazyLock<RwLock<HashSet<String>>> =
+    LazyLock::new(|| RwLock::new(HashSet::new()));
+
+async fn has_answered(api_domain: &str, tournament: &str) -> bool {
+    ANSWERED_TOURNAMENTS
+        .read()
+        .await
+        .contains(&unavailable_key(api_domain, tournament))
+}
+
+async fn mark_answered(api_domain: &str, tournament: &str) {
+    if !has_answered(api_domain, tournament).await {
+        ANSWERED_TOURNAMENTS
+            .write()
+            .await
+            .insert(unavailable_key(api_domain, tournament));
+    }
+}
+
 fn unavailable_key(api_domain: &str, tournament: &str) -> String {
     format!("{api_domain}:{tournament}")
 }
@@ -84,7 +107,27 @@ fn is_unavailability_error(error: &AppError) -> bool {
     )
 }
 
+/// Whether the error means that the tournament has no games, not that it
+/// failed. "Not found" always does. From a tournament that has never answered,
+/// so do 502 and 503, which it may give until it is published, and the 403 the
+/// API gives for a tournament name it doesn't know.
+fn means_no_games(error: &AppError, has_answered: bool) -> bool {
+    error.is_not_found()
+        || !has_answered
+            && matches!(
+                error,
+                AppError::ApiServiceUnavailable { .. }
+                    | AppError::ApiClientError { status: 403, .. }
+            )
+}
+
+/// Whether the tournament failed recently and should be skipped for now. Never
+/// true for one that has answered, even when an overlapping check that started
+/// before the answer marked it.
 async fn is_marked_unavailable(api_domain: &str, tournament: &str) -> bool {
+    if has_answered(api_domain, tournament).await {
+        return false;
+    }
     UNAVAILABLE_TOURNAMENTS
         .read()
         .await
@@ -101,12 +144,13 @@ async fn mark_unavailable(api_domain: &str, tournament: &str) {
     map.insert(unavailable_key(api_domain, tournament), expiry);
 }
 
-/// Clears the tournament unavailability cache. Test isolation only: mock
+/// Clears what is remembered about tournament endpoints. Test isolation only: mock
 /// server ports are reused across tests, so entries from one test could
 /// otherwise leak into another test's domain.
 #[cfg(test)]
 pub(super) async fn clear_unavailable_tournaments_cache() {
     UNAVAILABLE_TOURNAMENTS.write().await.clear();
+    ANSWERED_TOURNAMENTS.write().await.clear();
 }
 
 /// The tournaments to check for a month, in priority order: preseason,
@@ -186,8 +230,8 @@ pub async fn fetch_tournament_games(
 pub struct TournamentGames {
     pub games: Vec<ScheduleApiGame>,
     /// Tournaments other than `runkosarja` that failed with anything but
-    /// "not found". Their games are missing from `games`.
-    pub failed: Vec<TournamentType>,
+    /// "not found", and why. Their games are missing from `games`.
+    pub failed: Vec<(TournamentType, AppError)>,
 }
 
 /// [`fetch_tournament_games`], also naming the tournaments whose games are
@@ -256,7 +300,6 @@ pub async fn fetch_tournament_games_with_failures(
     let mut successful_fetches = 0;
     let mut failed_fetches = 0;
     let mut primary_fetch_error = None;
-    let mut secondary_fetch_error = None;
     let mut failed_tournaments = Vec::new();
 
     for result in results {
@@ -273,8 +316,7 @@ pub async fn fetch_tournament_games_with_failures(
                 if tournament == TournamentType::Runkosarja {
                     primary_fetch_error.get_or_insert(e);
                 } else {
-                    failed_tournaments.push(tournament);
-                    secondary_fetch_error.get_or_insert(e);
+                    failed_tournaments.push((tournament, e));
                 }
             }
         }
@@ -290,10 +332,8 @@ pub async fn fetch_tournament_games_with_failures(
     if let Some(error) = primary_fetch_error {
         return Err(error);
     }
-    if successful_fetches == 0
-        && let Some(error) = secondary_fetch_error
-    {
-        return Err(error);
+    if successful_fetches == 0 && !failed_tournaments.is_empty() {
+        return Err(failed_tournaments.swap_remove(0).1);
     }
     Ok(TournamentGames {
         games: all_schedule_games,
@@ -306,32 +346,63 @@ pub fn build_tournament_list_fallback(date: &str) -> Vec<&'static str> {
     tournament_names_for_month(month_of_date(date))
 }
 
+/// What a tournament's availability check brought.
+enum TournamentCheck {
+    Answered(ScheduleResponse),
+    /// The tournament isn't published, so it has no games.
+    Unpublished,
+    /// The tournament failed. The date may have games that are now missing.
+    Outage(AppError),
+}
+
 /// Fetches one tournament's day response, applying the per-tournament retry
 /// budget and negative-caching long-lived unavailability errors for
-/// secondary tournaments.
+/// secondary tournaments that have never answered. A secondary tournament gets
+/// at most the HTTP timeout for all its attempts together.
 async fn check_tournament(
     client: &Client,
     config: &Config,
     tournament: &'static str,
     date: &str,
-) -> Result<(&'static str, ScheduleResponse), AppError> {
+) -> (&'static str, TournamentCheck) {
     use super::fetch_utils::fetch_with_retries;
 
     let url = build_tournament_url(&config.api_domain, tournament, date);
 
     // Secondary tournament endpoints return 502 until published;
     // retrying those aggressively only risks rate limiting.
-    let max_retries = if tournament == "runkosarja" {
+    let is_published =
+        tournament == "runkosarja" || has_answered(&config.api_domain, tournament).await;
+    let max_retries = if is_published {
         crate::constants::retry::MAX_ATTEMPTS
     } else {
         crate::constants::retry::SECONDARY_TOURNAMENT_MAX_ATTEMPTS
     };
 
     info!("Checking tournament: {tournament}");
-    match fetch_with_retries::<ScheduleResponse>(client, &url, max_retries).await {
-        Ok(response) => Ok((tournament, response)),
+    let request = fetch_with_retries::<ScheduleResponse>(client, &url, max_retries);
+    let result = if tournament == "runkosarja" {
+        request.await
+    } else {
+        // All tournaments are waited for, and the interactive UI drops the
+        // whole fetch at `http_timeout_with_margin`. Slow retries here must
+        // not use up that time, or the games of the others are lost too.
+        let time_limit = Duration::from_secs(config.http_timeout_seconds);
+        tokio::time::timeout(time_limit, request)
+            .await
+            .unwrap_or_else(|_| Err(AppError::network_timeout(&url)))
+    };
+    let check = match result {
+        Ok(response) => {
+            mark_answered(&config.api_domain, tournament).await;
+            TournamentCheck::Answered(response)
+        }
+        Err(e) if !means_no_games(&e, is_published) => {
+            warn!("Failed to fetch tournament {tournament}: {e}");
+            TournamentCheck::Outage(e)
+        }
         Err(e) => {
-            if tournament != "runkosarja" && is_unavailability_error(&e) {
+            if !is_published && is_unavailability_error(&e) {
                 let cooldown_minutes =
                     crate::constants::cache_ttl::TOURNAMENT_UNAVAILABLE_SECONDS / 60;
                 warn!(
@@ -341,9 +412,20 @@ async fn check_tournament(
             } else {
                 info!("Failed to fetch tournament {tournament}: {e}, will skip this tournament");
             }
-            Err(e)
+            TournamentCheck::Unpublished
         }
-    }
+    };
+    (tournament, check)
+}
+
+/// The tournaments to use for a date, from [`determine_active_tournaments`].
+#[derive(Debug)]
+pub struct ActiveTournaments {
+    pub names: Vec<&'static str>,
+    /// Day responses that were fetched to find out, by tournament key
+    pub responses: HashMap<String, ScheduleResponse>,
+    /// False when a tournament failed that may have games on the date
+    pub complete: bool,
 }
 
 /// Determines which tournaments are active by checking all tournament types in parallel.
@@ -354,11 +436,16 @@ async fn check_tournament(
 /// - Otherwise fetches all tournament data simultaneously for better performance
 /// - Processes results in priority order (preseason -> regular -> playoffs -> playout -> qualifications)
 /// - This naturally handles tournament transitions using API data
+///
+/// Returns an error when no tournament has games on the date and one of them
+/// failed: the date may have games that could not be fetched, so it must not
+/// look like a day without any. When other tournaments do have games, the
+/// result is marked incomplete instead.
 pub async fn determine_active_tournaments(
     client: &Client,
     config: &Config,
     date: &str,
-) -> Result<(Vec<&'static str>, HashMap<String, ScheduleResponse>), AppError> {
+) -> Result<ActiveTournaments, AppError> {
     info!(
         "Determining active tournaments for date: {} using API nextGameDate logic",
         date
@@ -390,7 +477,7 @@ pub async fn determine_active_tournaments(
         }
     }
 
-    let mut results: Vec<Result<(&'static str, ScheduleResponse), AppError>> =
+    let mut results: Vec<(&'static str, TournamentCheck)> =
         Vec::with_capacity(checkable_candidates.len());
 
     // July-August: practice games are the only games being played (the
@@ -403,7 +490,8 @@ pub async fn determine_active_tournaments(
         && checkable_candidates.contains(&"valmistavat_ottelut")
     {
         let practice_result = check_tournament(client, config, "valmistavat_ottelut", date).await;
-        let has_practice_games = matches!(&practice_result, Ok((_, r)) if !r.games.is_empty());
+        let has_practice_games =
+            matches!(&practice_result, (_, TournamentCheck::Answered(r)) if !r.games.is_empty());
         results.push(practice_result);
         checkable_candidates.retain(|&t| t != "valmistavat_ottelut");
         if has_practice_games {
@@ -424,8 +512,20 @@ pub async fn determine_active_tournaments(
     let mut active: Vec<&'static str> = Vec::with_capacity(tournament_candidates.len());
     let mut cached_responses: HashMap<String, ScheduleResponse> = HashMap::new();
 
+    let mut found_games = false;
+    let mut outage: Option<AppError> = None;
+
     // Process results in original order to maintain priority
-    for (tournament, response) in results.into_iter().filter_map(Result::ok) {
+    for (tournament, check) in results {
+        let response = match check {
+            TournamentCheck::Answered(response) => response,
+            TournamentCheck::Unpublished => continue,
+            TournamentCheck::Outage(e) => {
+                outage.get_or_insert(e);
+                continue;
+            }
+        };
+
         // Cache the response for downstream reuse
         let cache_key = create_tournament_key(tournament, date);
         cached_responses.insert(cache_key, response.clone());
@@ -439,6 +539,7 @@ pub async fn determine_active_tournaments(
                 date
             );
             active.push(tournament);
+            found_games = true;
             continue;
         }
 
@@ -469,42 +570,42 @@ pub async fn determine_active_tournaments(
         }
     }
 
+    let complete = outage.is_none();
+    if !found_games && let Some(error) = outage {
+        return Err(error);
+    }
+
     if active.is_empty() {
         warn!("No tournaments have future games, falling back to regular season");
-        Ok((vec!["runkosarja"], cached_responses))
+        active.push("runkosarja");
     } else {
         info!("Active tournaments selected: {:?}", active);
-        Ok((active, cached_responses))
     }
-}
-
-/// Builds the list of tournaments to fetch based on the month.
-/// Different tournaments are active during different parts of the season.
-/// Returns both the active tournaments and cached API responses to avoid double-fetching.
-/// This is now a wrapper around the lifecycle-based logic with fallback to month-based logic.
-pub async fn build_tournament_list(
-    client: &Client,
-    config: &Config,
-    date: &str,
-) -> Result<(Vec<&'static str>, HashMap<String, ScheduleResponse>), AppError> {
-    match determine_active_tournaments(client, config, date).await {
-        Ok((tournaments, cached_responses)) => Ok((tournaments, cached_responses)),
-        Err(e) => {
-            warn!(
-                "Failed to determine active tournaments via API, falling back to month-based selection: {}",
-                e
-            );
-            let fallback_tournaments = build_tournament_list_fallback(date);
-            Ok((fallback_tournaments, HashMap::new()))
-        }
-    }
+    Ok(ActiveTournaments {
+        names: active,
+        responses: cached_responses,
+        complete,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
 
     #[tokio::test]
+    #[serial]
+    async fn test_answered_tournament_is_not_skipped() {
+        // Two overlapping checks: one got an answer, the other started before
+        // that and failed
+        mark_answered("https://domain-c.test", "playoffs").await;
+        mark_unavailable("https://domain-c.test", "playoffs").await;
+
+        assert!(!is_marked_unavailable("https://domain-c.test", "playoffs").await);
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn test_unavailable_cache_is_domain_scoped() {
         mark_unavailable("https://domain-a.test", "valmistavat_ottelut").await;
 

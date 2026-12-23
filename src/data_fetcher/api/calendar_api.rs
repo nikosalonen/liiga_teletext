@@ -107,6 +107,7 @@ mod tests {
     #[serial]
     async fn test_calendar_combines_tournaments_and_skips_unpublished_ones() {
         let server = MockServer::start().await;
+        crate::data_fetcher::cache::clear_all_caches().await;
         let config = config_for(&server).await;
         Mock::given(method("GET"))
             .and(path("/schedule"))
@@ -155,6 +156,7 @@ mod tests {
     #[serial]
     async fn test_failed_playoffs_fetch_gives_incomplete_calendar() {
         let server = MockServer::start().await;
+        crate::data_fetcher::cache::clear_all_caches().await;
         let config = config_for(&server).await;
         Mock::given(method("GET"))
             .and(path("/schedule"))
@@ -194,6 +196,7 @@ mod tests {
     #[serial]
     async fn test_season_without_any_published_schedule_is_empty() {
         let server = MockServer::start().await;
+        crate::data_fetcher::cache::clear_all_caches().await;
         let config = config_for(&server).await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(404))
@@ -210,6 +213,7 @@ mod tests {
     #[serial]
     async fn test_failed_regular_season_fetch_is_an_error() {
         let server = MockServer::start().await;
+        crate::data_fetcher::cache::clear_all_caches().await;
         let config = config_for(&server).await;
         Mock::given(method("GET"))
             .and(path("/schedule"))

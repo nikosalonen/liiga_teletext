@@ -140,7 +140,9 @@ fn build_footer_segments(ctx: &FooterContext<'_>) -> Vec<FooterSegment> {
         }
     }
 
-    if ctx.auto_refresh_disabled {
+    // A failed or incomplete refresh is retried even when the page isn't
+    // refreshed otherwise
+    if ctx.auto_refresh_disabled && !ctx.error_warning_active {
         segments.push(FooterSegment::plain("(Ei päivity)"));
     }
 
@@ -352,6 +354,26 @@ mod tests {
         render_footer_with_view(&mut stdout, &mut buffer, &ctx).unwrap();
         assert!(buffer.contains("p=Pudotuspeli"));
         assert!(buffer.contains("s=Taulukko"));
+    }
+
+    #[test]
+    fn test_footer_does_not_say_not_updating_while_retrying() {
+        for retrying in [true, false] {
+            let mut buffer = String::new();
+            let ctx = FooterContext {
+                footer_y: 23,
+                width: 110,
+                auto_refresh_indicator: &None,
+                auto_refresh_disabled: true,
+                error_warning_active: retrying,
+                season_countdown: &None,
+                view_mode: Some(&crate::ui::interactive::state_manager::ViewMode::Games),
+                show_today_shortcut: false,
+                has_bracket_data: false,
+            };
+            render_footer_with_view(&mut std::io::stdout(), &mut buffer, &ctx).unwrap();
+            assert_eq!(buffer.contains("(Ei päivity)"), !retrying);
+        }
     }
 
     #[test]
