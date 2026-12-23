@@ -95,7 +95,6 @@ async fn test_complete_game_display_with_layout_calculation() {
     assert_eq!(layout_config.home_team_width, 20);
     assert_eq!(layout_config.away_team_width, 20);
     assert_eq!(layout_config.separator_width, 5);
-    assert!(layout_config.play_icon_column > 43); // Should be positioned after team areas
     assert!(layout_config.max_player_name_width >= 10); // Should accommodate content
     assert!(layout_config.max_goal_types_width >= 2); // Should accommodate goal types
 
@@ -132,24 +131,16 @@ async fn test_ansi_positioning_code_correctness() {
         "Away team should be at column 26"
     );
 
-    // Play icon should be positioned after team areas
-    assert!(
-        layout_config.play_icon_column > expected_away_position + 20,
-        "Play icon column {} should be after away team area ({})",
-        layout_config.play_icon_column,
-        expected_away_position + 20
-    );
-
-    // Verify time and score columns are within terminal bounds
-    assert!(
-        layout_config.time_column < 80,
-        "Time column {} should be within terminal width",
-        layout_config.time_column
-    );
+    // Verify score and clock columns are within terminal bounds
     assert!(
         layout_config.score_column < 80,
         "Score column {} should be within terminal width",
         layout_config.score_column
+    );
+    assert!(
+        layout_config.clock_column < 80,
+        "Clock column {} should be within terminal width",
+        layout_config.clock_column
     );
 
     println!("✓ ANSI positioning calculations are correct for layout system");
@@ -307,19 +298,19 @@ async fn test_complete_game_display_scenarios_wide_mode() {
         ),
     ];
 
-    // Test layout calculation for wide mode (136 char width)
+    // Test the single-column layout on a 136 char wide screen
     let layout_manager = ColumnLayoutManager::new(136, CONTENT_MARGIN);
     let layout_config = layout_manager.calculate_layout(&games);
 
-    // Verify wide mode layout has more space for content
+    // The score clears the teams and the clock follows it
     assert!(
-        layout_config.time_column > 60,
-        "Wide mode should have time column positioned further right ({})",
-        layout_config.time_column
+        layout_config.score_column >= 49,
+        "Score column should clear the away team name ({})",
+        layout_config.score_column
     );
     assert!(
-        layout_config.score_column > layout_config.time_column,
-        "Score column should be after time column in wide mode"
+        layout_config.clock_column > layout_config.score_column,
+        "Clock column should be after score column"
     );
 
     // Create wide mode page
@@ -405,40 +396,17 @@ async fn test_layout_system_integration_different_widths() {
             layout_config.separator_width
         );
 
-        // Play icon should be positioned after team areas
-        // Note: Layout system may use fallback positioning for narrow terminals
-        let expected_min_position = if width < 80 {
-            // Fallback layout for narrow terminals
-            CONTENT_MARGIN + 10 // Minimum reasonable position
-        } else {
-            // Normal layout calculation
-            CONTENT_MARGIN
-                + layout_config.home_team_width
-                + layout_config.separator_width
-                + layout_config.away_team_width
-                + 2
-        };
-
-        assert!(
-            layout_config.play_icon_column >= expected_min_position,
-            "Play icon column {} should be at least {} for width {} (using {} layout)",
-            layout_config.play_icon_column,
-            expected_min_position,
-            width,
-            if width < 80 { "fallback" } else { "normal" }
-        );
-
-        // Time and score columns should fit within terminal width
-        assert!(
-            layout_config.time_column < width,
-            "Time column {} should fit within terminal width {}",
-            layout_config.time_column,
-            width
-        );
+        // Score and clock columns should fit within terminal width
         assert!(
             layout_config.score_column < width,
             "Score column {} should fit within terminal width {}",
             layout_config.score_column,
+            width
+        );
+        assert!(
+            layout_config.clock_column < width,
+            "Clock column {} should fit within terminal width {}",
+            layout_config.clock_column,
             width
         );
 
@@ -543,12 +511,12 @@ async fn test_wide_mode_rendering_with_layout_system() {
 
     // Verify wide mode layout configuration
     assert!(
-        wide_layout_config.home_team_width <= 20,
+        wide_layout_config.home_team_width <= 21,
         "Wide mode should use appropriate team width ({})",
         wide_layout_config.home_team_width
     );
     assert!(
-        wide_layout_config.away_team_width <= 20,
+        wide_layout_config.away_team_width <= 21,
         "Wide mode should use appropriate team width ({})",
         wide_layout_config.away_team_width
     );
@@ -669,26 +637,6 @@ async fn test_wide_mode_backward_compatibility() {
         normal_right.is_empty(),
         "Normal mode should have empty right column"
     );
-
-    // Test layout calculations work for both modes
-    let normal_layout_manager = ColumnLayoutManager::new(80, CONTENT_MARGIN);
-    let normal_layout = normal_layout_manager.calculate_layout(&legacy_scenarios);
-
-    let wide_layout_manager = ColumnLayoutManager::new_for_wide_mode_column(60, CONTENT_MARGIN);
-    let wide_layout = wide_layout_manager.calculate_wide_mode_layout(&legacy_scenarios);
-
-    // Both layouts should be valid
-    assert!(
-        normal_layout.play_icon_column > 43,
-        "Normal layout should position play icons correctly"
-    );
-    assert!(
-        wide_layout.play_icon_column > 39,
-        "Wide layout should position play icons correctly"
-    ); // Adjusted for narrower columns
-
-    // Test that color schemes and visual standards are preserved
-    // (This is implicit in the layout calculations - if they work, colors should work too)
 
     println!("✓ Wide mode maintains backward compatibility with existing functionality");
 }
@@ -829,7 +777,7 @@ async fn test_wide_mode_layout_integration_different_game_types() {
         wide_layout_config.max_goal_types_width
     );
     assert!(
-        wide_layout_config.max_goal_types_width <= 6,
+        wide_layout_config.max_goal_types_width <= 8,
         "Should cap goal types for wide mode (got {})",
         wide_layout_config.max_goal_types_width
     );
@@ -869,132 +817,6 @@ async fn test_wide_mode_layout_integration_different_game_types() {
     );
 
     println!("✓ Wide mode layout system integrates correctly with different game types");
-}
-
-/// Test wide mode play icon alignment consistency
-/// Requirements: 1.4 - Play icon alignment in wide mode
-#[tokio::test]
-async fn test_wide_mode_play_icon_alignment() {
-    // Create test games with varying player name lengths and goal types
-    let goal_events = vec![
-        create_test_goal_event(
-            "Short",
-            vec!["YV".to_string()],
-            true,
-            Some("https://example.com/video1.mp4".to_string()),
-        ),
-        create_test_goal_event(
-            "Very Long Player Name",
-            vec!["YV".to_string(), "IM".to_string()],
-            true,
-            Some("https://example.com/video2.mp4".to_string()),
-        ),
-        create_test_goal_event(
-            "Medium Name",
-            vec!["TM".to_string()],
-            false,
-            Some("https://example.com/video3.mp4".to_string()),
-        ),
-    ];
-
-    let games = vec![
-        create_test_game_data("HIFK", "Tappara", goal_events.clone(), ScoreType::Final),
-        create_test_game_data(
-            "Kärpät",
-            "Lukko",
-            vec![create_test_goal_event(
-                "Another Player",
-                vec!["AV".to_string()],
-                true,
-                Some("https://example.com/video4.mp4".to_string()),
-            )],
-            ScoreType::Final,
-        ),
-    ];
-
-    // Test normal mode layout and alignment
-    let normal_layout_manager = ColumnLayoutManager::new(80, CONTENT_MARGIN);
-    let normal_layout_config = normal_layout_manager.calculate_layout(&games);
-    // Test wide mode layout and alignment using wide mode column width (60 chars)
-    let wide_layout_manager = ColumnLayoutManager::new_for_wide_mode_column(60, CONTENT_MARGIN);
-    let wide_layout_config = wide_layout_manager.calculate_wide_mode_layout(&games);
-    // Test that wide mode uses appropriate column positioning for narrower columns
-    // Wide mode columns are narrower, so play icon column should be positioned differently
-    assert!(
-        wide_layout_config.play_icon_column <= normal_layout_config.play_icon_column,
-        "Wide mode play icon column ({}) should be positioned at or before normal mode column ({}) due to narrower column width",
-        wide_layout_config.play_icon_column,
-        normal_layout_config.play_icon_column
-    );
-
-    println!("✓ Play icon alignment is consistent in both normal and wide modes");
-}
-
-/// Test wide mode play icon alignment with different column widths
-/// Requirements: 1.4 - Play icon alignment consistency across different wide mode column widths
-#[tokio::test]
-async fn test_wide_mode_play_icon_alignment_different_column_widths() {
-    let goal_events = vec![
-        create_test_goal_event(
-            "Test Player One",
-            vec!["YV".to_string()],
-            true,
-            Some("https://example.com/video1.mp4".to_string()),
-        ),
-        create_test_goal_event(
-            "Test Player Two",
-            vec!["IM".to_string(), "TM".to_string()],
-            true,
-            Some("https://example.com/video2.mp4".to_string()),
-        ),
-    ];
-
-    let games = vec![create_test_game_data(
-        "HIFK",
-        "Tappara",
-        goal_events,
-        ScoreType::Final,
-    )];
-
-    // Test different wide mode column widths
-    let column_widths = vec![50, 60, 70, 80];
-
-    for width in column_widths {
-        println!(
-            "Testing wide mode play icon alignment with column width: {}",
-            width
-        );
-
-        let layout_manager = ColumnLayoutManager::new_for_wide_mode_column(width, CONTENT_MARGIN);
-        let layout_config = layout_manager.calculate_wide_mode_layout(&games);
-        // Verify play icon column is positioned reasonably within the column width
-        assert!(
-            layout_config.play_icon_column < width,
-            "Width {}: Play icon column {} should be within column width {}",
-            width,
-            layout_config.play_icon_column,
-            width
-        );
-
-        // Verify layout is reasonable for this width
-        let team_area_width = layout_config.home_team_width
-            + layout_config.separator_width
-            + layout_config.away_team_width;
-        assert!(
-            layout_config.play_icon_column > team_area_width,
-            "Width {}: Play icon column {} should be positioned after team area ({})",
-            width,
-            layout_config.play_icon_column,
-            team_area_width
-        );
-
-        println!(
-            "✓ Wide mode column width {} maintains consistent play icon alignment",
-            width
-        );
-    }
-
-    println!("✓ Play icon alignment is consistent across different wide mode column widths");
 }
 
 /// Test error handling in game display layout calculations
@@ -1078,11 +900,6 @@ async fn test_game_display_error_handling() {
         assert!(
             layout_config.away_team_width > 0,
             "Away team width should be positive for game {}",
-            i + 1
-        );
-        assert!(
-            layout_config.play_icon_column > 0,
-            "Play icon column should be positive for game {}",
             i + 1
         );
 

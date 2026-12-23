@@ -27,6 +27,7 @@ pub fn is_noninteractive_mode(args: &Args) -> bool {
         || args.new_api_domain.is_some()
         || args.new_log_file_path.is_some()
         || args.clear_log_file_path
+        || args.black_background.is_some()
         || args.list_config
         || args.version
         || args.update
@@ -96,6 +97,16 @@ pub struct Args {
     #[arg(long = "clear-log-file", help_heading = "Configuration")]
     pub clear_log_file_path: bool,
 
+    /// Turn the black background behind the pages on or off in config (default: on).
+    /// When off, your terminal's own background shows.
+    #[arg(
+        long = "set-black-background",
+        help_heading = "Configuration",
+        value_name = "ON|OFF",
+        value_parser = crate::config::parse_on_off
+    )]
+    pub black_background: Option<bool>,
+
     /// List current configuration settings
     #[arg(long = "list-config", short = 'l', help_heading = "Configuration")]
     pub list_config: bool,
@@ -158,5 +169,9 @@ mod tests {
         assert!(is_noninteractive_mode(&parse(&["--update"])));
         assert!(is_noninteractive_mode(&parse(&["--list-config"])));
         assert!(is_noninteractive_mode(&parse(&["--clear-log-file"])));
+        assert!(is_noninteractive_mode(&parse(&[
+            "--set-black-background",
+            "off"
+        ])));
     }
 }

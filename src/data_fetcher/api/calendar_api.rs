@@ -93,6 +93,7 @@ mod tests {
             api_domain: server.uri(),
             log_file_path: None,
             http_timeout_seconds: crate::constants::DEFAULT_HTTP_TIMEOUT_SECONDS,
+            ..Config::default()
         }
     }
 

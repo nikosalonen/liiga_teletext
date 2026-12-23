@@ -5,6 +5,7 @@ mod config;
 
 pub use config::{IntelligentTruncator, LayoutConfig};
 
+use super::game_display::format_team_series_indicator;
 use crate::data_fetcher::models::GameData;
 
 use config::{ContentAnalysis, GameDataValidator, TerminalWidthValidation, TruncationStrategy};
@@ -28,7 +29,9 @@ impl ColumnLayoutManager {
     /// This allows for: margin(2) + home(20) + sep(3) + away(20) + play_icon + goal_types + time + score = 70 chars
     const RECOMMENDED_MINIMUM_WIDTH: usize = 70;
 
-    /// Minimum columns reserved for the time/score area: time (5) + space (1) + score (4) = 10
+    /// Minimum columns reserved for the score (4), a space and the clock (5).
+    /// The score comes first. When space is this tight, the clock column is
+    /// limited so that the clock still fits.
     const MIN_TIME_SCORE_SPACE: usize = 10;
 }
 
@@ -143,80 +146,57 @@ impl ColumnLayoutManager {
             content_analysis.max_goal_types_width
         );
 
-        // Calculate available width for dynamic content
-        let fixed_width = self.content_margin
-            + config.home_team_width
-            + config.separator_width
-            + config.away_team_width;
-        let available_dynamic_width = self.terminal_width.saturating_sub(fixed_width + 10); // Reserve 10 chars for time/score
-
-        tracing::debug!(
-            "Layout space calculation: fixed_width={}, available_dynamic_width={}, terminal_width={}",
-            fixed_width,
-            available_dynamic_width,
-            self.terminal_width
-        );
-
         // Update config with analyzed content requirements
         config.max_player_name_width = content_analysis.max_player_name_width;
         config.max_goal_types_width = content_analysis.max_goal_types_width;
 
-        // Calculate play icon column position to ensure proper alignment
-        // Position it after the longest expected content in the home team area
-        let home_content_end = self.content_margin
-            + config.home_team_width
-            + config.separator_width
-            + config.away_team_width;
-        config.play_icon_column = home_content_end + 2; // Add small buffer
-
-        // Adjust time and score columns based on available space
-        if available_dynamic_width >= 20 {
-            // Position time column closer to the teams, score column further right for alignment
-            config.time_column = config.play_icon_column
-                + content_analysis.max_player_name_width
-                + content_analysis.max_goal_types_width
-                + 1;
-            config.score_column = config.time_column + 8; // More space between time and score
-
-            tracing::debug!(
-                "Using optimal layout: play_icon_column={}, time_column={}, score_column={}",
-                config.play_icon_column,
-                config.time_column,
-                config.score_column
-            );
-        } else {
-            // Fallback for narrow terminals
-            config.time_column = self.terminal_width.saturating_sub(18); // Move time further left
-            config.score_column = self.terminal_width.saturating_sub(8);
-
-            tracing::warn!(
-                "Insufficient space for optimal layout (available_dynamic_width={}). Using fallback positioning: time_column={}, score_column={}",
-                available_dynamic_width,
-                config.time_column,
-                config.score_column
-            );
-        }
+        // Scorers are drawn under the team names, so the score only has to
+        // clear whichever ends later: the away team name, the series dots
+        // after it, or its scorer lines.
+        let away_start = self.content_margin + 1 + config.home_team_width + config.separator_width;
+        // minute (2), space, name, play icon, space, goal types, then one empty column
+        let after_scorers =
+            away_start + 3 + config.max_player_name_width + 2 + config.max_goal_types_width + 1;
+        let after_team_name = away_start + config.away_team_width + 1;
+        // space, dots, then one empty column
+        let after_series_dots = sanitized_games
+            .iter()
+            .filter_map(|game| {
+                let series = game.series_score.as_ref().filter(|s| s.req_wins > 1)?;
+                let dots = format_team_series_indicator(series.away_team_wins, series.req_wins);
+                Some(away_start + game.away_team.chars().count() + 1 + dots.chars().count() + 1)
+            })
+            .max()
+            .unwrap_or(0);
+        // 13 leaves room for the score, the live clock and the right margin
+        config.score_column = after_scorers
+            .max(after_team_name)
+            .max(after_series_dots)
+            .min(self.terminal_width.saturating_sub(13));
+        config.clock_column = config.score_column + 8;
 
         tracing::debug!(
-            "Final layout configuration: home_team_width={}, away_team_width={}, play_icon_column={}, time_column={}, score_column={}",
+            "Final layout configuration: home_team_width={}, away_team_width={}, score_column={}, clock_column={}",
             config.home_team_width,
             config.away_team_width,
-            config.play_icon_column,
-            config.time_column,
-            config.score_column
+            config.score_column,
+            config.clock_column
         );
 
         config
     }
 
-    /// Calculates layout configuration optimized for wide mode columns
-    /// Maintains proportional spacing while adapting to reduced column width
+    /// Calculates the layout of one 60-column half in wide mode
+    ///
+    /// The columns are fixed: home team 1-21, separator 22-24, away team
+    /// 25-45, score 47-53 and clock 55-59. Only the scorer name and goal type
+    /// widths follow the content.
     ///
     /// # Arguments
     /// * `games` - Slice of game data to analyze for content requirements
     ///
     /// # Returns
-    /// * `LayoutConfig` - Layout configuration adapted for wide mode column constraints
+    /// * `LayoutConfig` - Layout configuration for a wide mode column
     pub fn calculate_wide_mode_layout(&self, games: &[GameData]) -> LayoutConfig {
         tracing::debug!(
             "Starting wide mode layout calculation for {} games with column width {}",
@@ -235,113 +215,33 @@ impl ColumnLayoutManager {
             );
         }
 
-        let mut config = LayoutConfig::default();
-
-        // Analyze content to determine space requirements using sanitized game data
         let content_analysis = self.analyze_content(&sanitized_games);
 
-        tracing::debug!(
-            "Wide mode content analysis: max_player_name_width={}, max_goal_types_width={}",
-            content_analysis.max_player_name_width,
-            content_analysis.max_goal_types_width
-        );
+        let mut config = LayoutConfig {
+            home_team_width: 21,
+            separator_width: 3,
+            away_team_width: 21,
+            score_column: 47,
+            clock_column: 55,
+            max_goal_types_width: content_analysis.max_goal_types_width,
+            ..LayoutConfig::default()
+        };
 
-        // Wide mode columns are narrower, so we need to be more conservative with spacing
-        // Typical wide mode column width is around 60-64 characters
-        let is_narrow_column = self.terminal_width <= 70;
-
-        if is_narrow_column {
-            // Adjust team widths for narrow wide mode columns
-            config.home_team_width = 18; // Slightly reduced from 20
-            config.away_team_width = 18; // Slightly reduced from 20
-            config.separator_width = 3; // Reduced separator for narrow terminals
-
-            tracing::debug!(
-                "Using narrow column layout for wide mode: home_team_width={}, away_team_width={}",
-                config.home_team_width,
-                config.away_team_width
-            );
-        } else {
-            tracing::debug!(
-                "Using standard column layout for wide mode: home_team_width={}, away_team_width={}",
-                config.home_team_width,
-                config.away_team_width
-            );
-        }
-
-        // Calculate available width for dynamic content in wide mode
-        let fixed_width = self.content_margin
-            + config.home_team_width
-            + config.separator_width
-            + config.away_team_width;
-        let available_dynamic_width = self.terminal_width.saturating_sub(fixed_width + 8); // Reserve 8 chars for time/score (reduced from 10)
-
-        // Update config with analyzed content requirements, but be more conservative
-        let original_player_width = content_analysis.max_player_name_width;
-        let original_goal_types_width = content_analysis.max_goal_types_width;
-
-        config.max_player_name_width = content_analysis.max_player_name_width.min(15); // Cap at 15 for wide mode
-        config.max_goal_types_width = content_analysis.max_goal_types_width.min(6); // Cap at 6 for wide mode
-
-        if original_player_width > config.max_player_name_width {
-            tracing::debug!(
-                "Capping player name width for wide mode: {} -> {}",
-                original_player_width,
-                config.max_player_name_width
-            );
-        }
-
-        if original_goal_types_width > config.max_goal_types_width {
-            tracing::debug!(
-                "Capping goal types width for wide mode: {} -> {}",
-                original_goal_types_width,
-                config.max_goal_types_width
-            );
-        }
-
-        // Calculate play icon column position for wide mode
-        let home_content_end = self.content_margin
-            + config.home_team_width
-            + config.separator_width
-            + config.away_team_width;
-        config.play_icon_column = home_content_end + 1; // Reduced buffer for wide mode
-
-        // Adjust time and score columns for wide mode constraints
-        if available_dynamic_width >= 15 {
-            // Position time column closer to teams, score column further right for alignment
-            config.time_column = config.play_icon_column
-                + config.max_player_name_width
-                + config.max_goal_types_width
-                + 1;
-            config.score_column = config.time_column + 7; // More space between time and score for alignment
-
-            tracing::debug!(
-                "Wide mode optimal layout: play_icon_column={}, time_column={}, score_column={}",
-                config.play_icon_column,
-                config.time_column,
-                config.score_column
-            );
-        } else {
-            // Fallback for very narrow wide mode columns
-            config.time_column = self.terminal_width.saturating_sub(15); // Move time further left
-            config.score_column = self.terminal_width.saturating_sub(6);
-
-            tracing::warn!(
-                "Very narrow wide mode column (available_dynamic_width={}). Using fallback positioning: time_column={}, score_column={}",
-                available_dynamic_width,
-                config.time_column,
-                config.score_column
-            );
-        }
+        // A scorer line is the minute (2), a space, the name, the play icon,
+        // a space and the goal types. The "-" is only on the team row, so a
+        // home scorer may also use the separator columns, all but one blank
+        // column before the away scorer.
+        let scorer_width = (config.home_team_width + config.separator_width).saturating_sub(1);
+        config.max_player_name_width = content_analysis
+            .max_player_name_width
+            .min(15)
+            .min(scorer_width.saturating_sub(5 + config.max_goal_types_width));
 
         tracing::debug!(
-            "Final wide mode layout: column_width={}, max_player_name_width={}, max_goal_types_width={}, play_icon_column={}, time_column={}, score_column={}",
+            "Final wide mode layout: column_width={}, max_player_name_width={}, max_goal_types_width={}",
             self.terminal_width,
             config.max_player_name_width,
-            config.max_goal_types_width,
-            config.play_icon_column,
-            config.time_column,
-            config.score_column
+            config.max_goal_types_width
         );
 
         config
@@ -490,19 +390,19 @@ impl ColumnLayoutManager {
 
         // Calculate positions with minimal spacing
         let teams_width = config.home_team_width + config.separator_width + config.away_team_width;
-        config.play_icon_column = self.content_margin + teams_width + 1; // Minimal buffer
+        let play_icon_column = self.content_margin + teams_width + 1; // Minimal buffer
 
         // Calculate minimum required space for play icon area
         let play_icon_area_width = config.max_player_name_width + config.max_goal_types_width + 2;
-        let play_icon_area_end = config.play_icon_column + play_icon_area_width;
+        let play_icon_area_end = play_icon_column + play_icon_area_width;
 
         let available_width_after_play_area =
             self.terminal_width.saturating_sub(play_icon_area_end);
 
         if available_width_after_play_area >= Self::MIN_TIME_SCORE_SPACE {
             // Enough space after play area
-            config.time_column = play_icon_area_end + 1;
-            config.score_column = config.time_column + 6;
+            config.score_column = play_icon_area_end + 1;
+            config.clock_column = config.score_column + 6;
         } else {
             // Not enough space - use intelligent truncation strategy
             let critical_content_width = teams_width + Self::MIN_TIME_SCORE_SPACE;
@@ -513,34 +413,33 @@ impl ColumnLayoutManager {
 
             match strategy {
                 TruncationStrategy::NoTruncation | TruncationStrategy::ReduceSpacing => {
-                    // Try positioning time and score at the very end
-                    config.score_column = self.terminal_width.saturating_sub(4);
-                    config.time_column = config.score_column.saturating_sub(6);
+                    // Try positioning score and clock at the very end
+                    config.clock_column = self.terminal_width.saturating_sub(4);
+                    config.score_column = config.clock_column.saturating_sub(6);
                 }
                 TruncationStrategy::MinimalSpacing => {
                     // Use minimal spacing throughout
-                    config.score_column = self.terminal_width.saturating_sub(4);
-                    config.time_column = config.score_column.saturating_sub(6);
+                    config.clock_column = self.terminal_width.saturating_sub(4);
+                    config.score_column = config.clock_column.saturating_sub(6);
 
                     // Recalculate play icon area end with current settings
-                    let current_play_icon_area_end = config.play_icon_column
+                    let current_play_icon_area_end = play_icon_column
                         + config.max_player_name_width
                         + config.max_goal_types_width
                         + 2;
 
                     // Reduce play icon area if needed to prevent overlap
-                    if config.time_column <= current_play_icon_area_end {
+                    if config.score_column <= current_play_icon_area_end {
                         // Calculate how much space is actually available for the play area
-                        let available_for_play_area =
-                            if config.time_column > config.play_icon_column {
-                                config
-                                    .time_column
-                                    .saturating_sub(config.play_icon_column)
-                                    .saturating_sub(1) // Reserve 1 space buffer
-                            } else {
-                                // Time column is too close, use minimal space
-                                3 // Minimum for player name
-                            };
+                        let available_for_play_area = if config.score_column > play_icon_column {
+                            config
+                                .score_column
+                                .saturating_sub(play_icon_column)
+                                .saturating_sub(1) // Reserve 1 space buffer
+                        } else {
+                            // Score column is too close, use minimal space
+                            3 // Minimum for player name
+                        };
 
                         // We need space for: player_name + goal_types + 2 (standard spacing)
                         // Total must fit within available_for_play_area
@@ -589,12 +488,12 @@ impl ColumnLayoutManager {
                         self.terminal_width
                     );
 
-                    // Position time and score at absolute minimum positions
-                    config.score_column = self.terminal_width.saturating_sub(4);
-                    config.time_column = config.score_column.saturating_sub(6);
+                    // Position score and clock at absolute minimum positions
+                    config.clock_column = self.terminal_width.saturating_sub(4);
+                    config.score_column = config.clock_column.saturating_sub(6);
 
                     // Calculate maximum available space for play area
-                    let max_play_area = config.time_column.saturating_sub(config.play_icon_column);
+                    let max_play_area = config.score_column.saturating_sub(play_icon_column);
 
                     // Preserve goal types at all costs, truncate player names aggressively
                     if max_play_area >= config.max_goal_types_width + 3 {
@@ -633,38 +532,39 @@ impl ColumnLayoutManager {
         }
 
         // Final safety check - ensure all positions are within terminal bounds
+        let original_clock_column = config.clock_column;
         let original_score_column = config.score_column;
-        let original_time_column = config.time_column;
 
-        if config.score_column >= self.terminal_width {
-            config.score_column = self.terminal_width.saturating_sub(1);
+        // The clock is 5 columns wide ("62:10") and must end on screen
+        let last_clock_column = self.terminal_width.saturating_sub(4);
+        if config.clock_column > last_clock_column {
+            config.clock_column = last_clock_column;
             tracing::warn!(
-                "Score column position {} exceeded terminal width {}. Adjusted to {}",
-                original_score_column,
+                "Clock column position {} exceeded terminal width {}. Adjusted to {}",
+                original_clock_column,
                 self.terminal_width,
-                config.score_column
+                config.clock_column
             );
         }
 
-        if config.time_column >= config.score_column {
-            config.time_column = config.score_column.saturating_sub(4);
+        if config.score_column >= config.clock_column {
+            config.score_column = config.clock_column.saturating_sub(4);
             tracing::warn!(
-                "Time column position {} would overlap with score column {}. Adjusted to {}",
-                original_time_column,
-                config.score_column,
-                config.time_column
+                "Score column position {} would overlap with clock column {}. Adjusted to {}",
+                original_score_column,
+                config.clock_column,
+                config.score_column
             );
         }
 
         // Log the final layout decisions for debugging
         tracing::debug!(
-            "Fallback layout: terminal_width={}, max_player_name_width={}, max_goal_types_width={}, play_icon_column={}, time_column={}, score_column={}",
+            "Fallback layout: terminal_width={}, max_player_name_width={}, max_goal_types_width={}, score_column={}, clock_column={}",
             self.terminal_width,
             config.max_player_name_width,
             config.max_goal_types_width,
-            config.play_icon_column,
-            config.time_column,
-            config.score_column
+            config.score_column,
+            config.clock_column
         );
 
         config
@@ -789,9 +689,8 @@ mod tests {
         assert_eq!(config.home_team_width, 20);
         assert_eq!(config.separator_width, 5);
         assert_eq!(config.away_team_width, 20);
-        assert_eq!(config.time_column, 51); // Updated to match new default
-        assert_eq!(config.score_column, 62); // Updated to match new default
-        assert_eq!(config.play_icon_column, 51); // Updated to match new default
+        assert_eq!(config.score_column, 51);
+        assert_eq!(config.clock_column, 59);
         assert_eq!(config.max_player_name_width, 17);
         assert_eq!(config.max_goal_types_width, 8); // Updated to match new default
     }
@@ -878,12 +777,6 @@ mod tests {
         // Should update content-based values
         assert_eq!(layout.max_player_name_width, 11); // "Player Name" length
         assert_eq!(layout.max_goal_types_width, 5); // "YV IM" length
-
-        // Play icon column should be positioned after team areas
-        assert!(
-            layout.play_icon_column
-                > layout.home_team_width + layout.separator_width + layout.away_team_width
-        );
     }
 
     #[test]
@@ -894,9 +787,9 @@ mod tests {
         let layout = manager.calculate_layout(&games);
 
         // Should use fallback positioning for narrow terminals
-        assert!(layout.time_column <= 60);
         assert!(layout.score_column <= 60);
-        assert!(layout.time_column < layout.score_column);
+        assert!(layout.clock_column <= 60);
+        assert!(layout.score_column < layout.clock_column);
     }
 
     #[test]
@@ -918,9 +811,8 @@ mod tests {
         let games = vec![create_test_game_data("HIFK", "TPS", goal_events)];
         let layout = manager.calculate_wide_mode_layout(&games);
 
-        // Should use reduced team widths for narrow wide mode columns
-        assert_eq!(layout.home_team_width, 18);
-        assert_eq!(layout.away_team_width, 18);
+        assert_eq!(layout.home_team_width, 21);
+        assert_eq!(layout.away_team_width, 21);
         assert_eq!(layout.separator_width, 3);
     }
 
@@ -935,15 +827,9 @@ mod tests {
         assert!(layout.max_player_name_width <= 20);
         assert!(layout.max_goal_types_width <= 8);
 
-        // Play icon column should be positioned after team areas
-        assert!(
-            layout.play_icon_column
-                > layout.home_team_width + layout.separator_width + layout.away_team_width
-        );
-
-        // Time and score columns should fit within the terminal width
-        assert!(layout.time_column <= 80);
+        // Score and clock columns should fit within the terminal width
         assert!(layout.score_column <= 80);
+        assert!(layout.clock_column <= 80);
     }
 
     #[test]
@@ -955,38 +841,14 @@ mod tests {
         let games = vec![create_test_game_data("HIFK", "TPS", goal_events)];
         let layout = manager.calculate_wide_mode_layout(&games);
 
-        // Should use normal team widths for wider columns
-        assert_eq!(layout.home_team_width, 20);
-        assert_eq!(layout.away_team_width, 20);
-        assert_eq!(layout.separator_width, 5);
+        // The team columns don't follow the column width
+        assert_eq!(layout.home_team_width, 21);
+        assert_eq!(layout.away_team_width, 21);
+        assert_eq!(layout.separator_width, 3);
 
         // Should still cap content widths for wide mode
         assert!(layout.max_player_name_width <= 15);
-        assert!(layout.max_goal_types_width <= 6);
-    }
-
-    #[test]
-    fn test_wide_mode_layout_proportional_spacing() {
-        let narrow_manager = ColumnLayoutManager::new_for_wide_mode_column(60, 2);
-        let wide_manager = ColumnLayoutManager::new_for_wide_mode_column(80, 2);
-
-        let games = vec![create_test_game_data("HIFK", "TPS", vec![])];
-        let narrow_layout = narrow_manager.calculate_wide_mode_layout(&games);
-        let wide_layout = wide_manager.calculate_wide_mode_layout(&games);
-
-        // Narrow layout should have smaller team widths
-        assert!(narrow_layout.home_team_width <= wide_layout.home_team_width);
-        assert!(narrow_layout.away_team_width <= wide_layout.away_team_width);
-
-        // Both should maintain proportional spacing
-        let narrow_total_teams = narrow_layout.home_team_width
-            + narrow_layout.separator_width
-            + narrow_layout.away_team_width;
-        let wide_total_teams =
-            wide_layout.home_team_width + wide_layout.separator_width + wide_layout.away_team_width;
-
-        // Narrow layout should use less space for teams
-        assert!(narrow_total_teams <= wide_total_teams);
+        assert!(layout.max_goal_types_width <= 8);
     }
 
     #[test]
@@ -1058,9 +920,8 @@ mod tests {
         assert!(layout.max_goal_types_width <= 4);
 
         // All positions should fit within terminal width
-        assert!(layout.play_icon_column < 45);
-        assert!(layout.time_column < 45);
         assert!(layout.score_column < 45);
+        assert!(layout.clock_column < 45);
     }
 
     #[test]
@@ -1097,8 +958,8 @@ mod tests {
         let ascii = layout_for("Hamalainen Ma.");
 
         assert_eq!(finnish.max_player_name_width, ascii.max_player_name_width);
-        assert_eq!(finnish.time_column, ascii.time_column);
         assert_eq!(finnish.score_column, ascii.score_column);
+        assert_eq!(finnish.clock_column, ascii.clock_column);
     }
 
     #[test]
@@ -1148,9 +1009,8 @@ mod tests {
         assert!(layout.max_goal_types_width <= 4);
 
         // All positions should fit within terminal width
-        assert!(layout.play_icon_column < 60);
-        assert!(layout.time_column < 60);
         assert!(layout.score_column < 60);
+        assert!(layout.clock_column < 60);
     }
 
     #[test]
@@ -1202,22 +1062,22 @@ mod tests {
         let layout = manager.create_fallback_layout(&games);
 
         // Ensure positions don't overlap
-        let play_icon_end = layout.play_icon_column
-            + layout.max_player_name_width
-            + layout.max_goal_types_width
-            + 2;
+        // The play area starts one column after the away team
+        let teams_width = layout.home_team_width + layout.separator_width + layout.away_team_width;
+        let play_icon_end =
+            2 + teams_width + 1 + layout.max_player_name_width + layout.max_goal_types_width + 2;
         assert!(
-            play_icon_end <= layout.time_column,
-            "Play icon area (ends at {}) overlaps with time column ({})",
+            play_icon_end <= layout.score_column,
+            "Play icon area (ends at {}) overlaps with score column ({})",
             play_icon_end,
-            layout.time_column
+            layout.score_column
         );
 
         assert!(
-            layout.time_column < layout.score_column,
-            "Time column ({}) should be before score column ({})",
-            layout.time_column,
-            layout.score_column
+            layout.score_column < layout.clock_column,
+            "Score column ({}) should be before clock column ({})",
+            layout.score_column,
+            layout.clock_column
         );
     }
 
@@ -1359,9 +1219,8 @@ mod tests {
         // Goal types space is preserved during rendering even if layout allocation is reduced
 
         // All positions should be within terminal bounds
-        assert!(layout.score_column < 45);
-        assert!(layout.time_column < layout.score_column);
-        assert!(layout.play_icon_column < layout.time_column);
+        assert!(layout.clock_column < 45);
+        assert!(layout.score_column < layout.clock_column);
     }
 
     #[test]
@@ -1585,6 +1444,5 @@ mod tests {
         // Should still produce a valid layout
         assert!(layout.home_team_width > 0);
         assert!(layout.away_team_width > 0);
-        assert!(layout.play_icon_column > 0);
     }
 }

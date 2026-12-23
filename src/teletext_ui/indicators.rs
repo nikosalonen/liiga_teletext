@@ -65,7 +65,7 @@ impl TeletextPage {
                 auto_refresh.current_frame(),
             );
         }
-        buffer
+        self.on_page_background(buffer)
     }
 
     /// Shows an error warning indicator in the footer

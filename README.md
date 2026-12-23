@@ -133,6 +133,7 @@ by side with connectors, with upcoming rounds as placeholders.
 | `--config [DOMAIN]` | Set the API domain. Prompts for it if left out. The domain is always tested and saved as `https://` |
 | `--set-log-file <PATH>` | Save a custom log file path in the config |
 | `--clear-log-file` | Remove the custom log file path and use the default |
+| `--set-black-background <ON\|OFF>` | Save in the config whether pages are drawn on black (default: on). When off, your terminal's own background shows |
 | `--log-file <PATH>` | Use a log file for this run only |
 | `--reset-cache` | Clear the cached player names |
 | `-l, --list-config` | Show the current settings |
@@ -148,8 +149,9 @@ On first run, the app asks for the API domain and saves it to `config.toml`:
 - macOS: `~/Library/Application Support/liiga_teletext/config.toml`
 - Windows: `%APPDATA%\liiga_teletext\config.toml`
 
-You can edit the file by hand. Logs go to `logs/liiga_teletext.log.YYYY-MM-DD`
-next to it, one file per UTC day. A custom log path gets the same date suffix.
+You can edit the file by hand, for example to add `black_background = false`.
+Logs go to `logs/liiga_teletext.log.YYYY-MM-DD` next to it, one file per UTC
+day. A custom log path gets the same date suffix.
 
 ### Environment variables
 
@@ -159,6 +161,7 @@ These override the config file for one run. `--list-config` marks them with
 - `LIIGA_API_DOMAIN` - API domain. Skips the first-run prompt
 - `LIIGA_LOG_FILE` - Log file path
 - `LIIGA_HTTP_TIMEOUT` - HTTP timeout in seconds (default: 10)
+- `LIIGA_BLACK_BACKGROUND` - `on` or `off`: draw pages on black (default: on)
 - `LIIGA_BRACKET_GRACE_DAYS` - Days the playoff bracket stays visible after the last playoff game (default: 14). Set it to `400` to see last season's bracket in the off-season
 
 ### Timezone

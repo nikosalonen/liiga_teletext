@@ -12,12 +12,10 @@ pub struct LayoutConfig {
     pub separator_width: usize,
     /// Width allocated for away team display
     pub away_team_width: usize,
-    /// Column position for time display
-    pub time_column: usize,
-    /// Column position for score display
+    /// Column position for the score or start time
     pub score_column: usize,
-    /// Column position for play icon alignment
-    pub play_icon_column: usize,
+    /// Column position for the live game clock
+    pub clock_column: usize,
     /// Maximum width needed for player names in goal events
     pub max_player_name_width: usize,
     /// Maximum width needed for goal type indicators (YV, IM, TM, etc.)
@@ -30,9 +28,8 @@ impl Default for LayoutConfig {
             home_team_width: 20,
             separator_width: 5, // Balanced separator width for better spacing without overflow
             away_team_width: 20,
-            time_column: 51,
-            score_column: 62,
-            play_icon_column: 51,
+            score_column: 51,
+            clock_column: 59,
             max_player_name_width: 17,
             max_goal_types_width: 8,
         }

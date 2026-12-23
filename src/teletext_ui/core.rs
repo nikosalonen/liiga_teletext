@@ -6,10 +6,12 @@ use crate::data_fetcher::models::PlayoffSeriesScore;
 use crate::data_fetcher::processors::should_show_todays_games;
 use crate::error::AppError;
 use crate::local_time;
+use crate::teletext_ui::layout::ansi::{black_block, on_black};
 use crossterm::{execute, style::Print};
 use jiff::civil::Date;
 use std::cell::Cell;
 use std::io::{Stdout, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ui::teletext::colors::*;
 
@@ -63,6 +65,17 @@ pub struct TeletextPage {
     /// Terminal width to lay out for instead of the live one. Tests set it so
     /// wide and compact pagination can run at a known width.
     pub(super) terminal_width_override: Option<u16>,
+    /// Whether frames are drawn on black instead of the terminal's background
+    pub(super) black_background: bool,
+}
+
+/// Whether new pages are drawn on black. Pages are built in many places, so
+/// this is kept for the whole process instead of being passed to each of them.
+static BLACK_BACKGROUND: AtomicBool = AtomicBool::new(true);
+
+/// Turns the black background on or off for pages created after this call.
+pub fn set_black_background(enabled: bool) {
+    BLACK_BACKGROUND.store(enabled, Ordering::Relaxed);
 }
 
 #[derive(Debug)]
@@ -197,6 +210,7 @@ impl TeletextPage {
             initial_fetched_date: None,
             page_input_display: None,
             terminal_width_override: None,
+            black_background: BLACK_BACKGROUND.load(Ordering::Relaxed),
         }
     }
 
@@ -415,6 +429,20 @@ impl TeletextPage {
             width
         };
 
+        let buffer = self.build_frame(width)?;
+
+        // Write entire buffer in one operation (minimizes flicker)
+        execute!(stdout, Print(buffer))?;
+
+        // Show cursor again
+        execute!(stdout, crossterm::cursor::Show)?;
+
+        stdout.flush()?;
+        Ok(())
+    }
+
+    /// Builds everything `render_buffered` prints, for a screen `width` columns wide.
+    pub(super) fn build_frame(&self, width: u16) -> Result<String, AppError> {
         // Get content for current page to calculate buffer size
         let (visible_rows, _) = self.get_page_content();
 
@@ -574,7 +602,6 @@ impl TeletextPage {
             });
 
             super::footer::render_footer_with_view(
-                stdout,
                 &mut buffer,
                 &super::footer::FooterContext {
                     footer_y,
@@ -598,14 +625,28 @@ impl TeletextPage {
             }
         }
 
-        // Write entire buffer in one operation (minimizes flicker)
-        execute!(stdout, Print(buffer))?;
+        // --once doesn't clear the screen, so it paints its own black block
+        // under the content, down to the footer
+        if self.ignore_height_limit && self.black_background {
+            let rows = if self.show_footer {
+                super::footer::calculate_footer_position(true, current_line, self.screen_height) + 1
+            } else {
+                // The next free line stays unpainted for the shell prompt
+                current_line - 1
+            };
+            buffer.insert_str(0, &black_block(rows, width));
+        }
 
-        // Show cursor again
-        execute!(stdout, crossterm::cursor::Show)?;
+        Ok(self.on_page_background(buffer))
+    }
 
-        stdout.flush()?;
-        Ok(())
+    /// The finished `frame` on the background the user chose.
+    pub(super) fn on_page_background(&self, frame: String) -> String {
+        if self.black_background {
+            on_black(&frame)
+        } else {
+            frame
+        }
     }
 
     // --- Mode utility methods ---
@@ -732,6 +773,97 @@ mod tests {
     use crate::teletext_ui::formatting::get_team_abbreviation;
     use crate::ui::teletext::{CompactModeValidation, TerminalWidthValidation};
     use crossterm::style::Color;
+
+    fn assert_all_black(frame: &str) {
+        let body = frame
+            .strip_suffix("\x1b[0m")
+            .expect("frame must end with a plain reset");
+        assert!(body.starts_with("\x1b[48;5;16m"));
+        assert_eq!(
+            body.matches("\x1b[0m").count(),
+            body.matches("\x1b[0m\x1b[48;5;16m").count()
+        );
+    }
+
+    fn page_with_one_scheduled_game() -> TeletextPage {
+        let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA");
+        let mut game = crate::testing_utils::TestDataBuilder::create_basic_game("TPS", "HIFK");
+        game.score_type = ScoreType::Scheduled;
+        game.result = String::new();
+        page.add_game_result(GameResultData::new(&game));
+        page
+    }
+
+    #[test]
+    fn test_interactive_frame_is_all_black() {
+        let mut page = page_with_one_scheduled_game();
+        page.set_screen_height(24);
+        let frame = page.build_frame(80).unwrap();
+        assert_all_black(&frame);
+        // The clear fills the screen with the background set before it
+        assert!(frame.starts_with("\x1b[48;5;16m\x1b[H\x1b[0J"));
+    }
+
+    #[test]
+    fn test_animation_frame_is_all_black() {
+        let mut page = TeletextPage::new(221, "TEST", "TEST");
+        page.set_screen_height(20);
+        page.show_auto_refresh_indicator();
+        assert_all_black(&page.build_animation_frame(80, 20));
+    }
+
+    #[test]
+    fn test_once_frame_paints_a_block_down_to_the_footer() {
+        // Game on row 4, footer on row 7
+        let page = page_with_one_scheduled_game().with_ignore_height_limit(true);
+        let frame = page.build_frame(80).unwrap();
+        assert_all_black(&frame);
+        assert!(frame.contains("\x1b[7;1H\x1b[80X"));
+        assert!(!frame.contains("\x1b[8;1H\x1b[80X"));
+        assert!(!frame.contains("\x1b[0J"));
+    }
+
+    #[test]
+    fn test_once_frame_without_footer_ends_the_block_at_the_last_line() {
+        // Message on row 4; the shell prompt follows on row 5
+        let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA")
+            .with_ignore_height_limit(true)
+            .with_footer(false);
+        page.add_error_message("Ei otteluita");
+        let frame = page.build_frame(80).unwrap();
+        assert!(frame.contains("\x1b[4;1H\x1b[80X"));
+        assert!(!frame.contains("\x1b[5;1H\x1b[80X"));
+    }
+
+    #[test]
+    fn test_frames_without_black_background_change_only_the_background() {
+        let mut page = page_with_one_scheduled_game();
+        page.set_screen_height(24);
+        page.show_auto_refresh_indicator();
+        let black_frame = page.build_frame(80).unwrap();
+        let black_animation = page.build_animation_frame(80, 24);
+
+        page.black_background = false;
+        let frame = page.build_frame(80).unwrap();
+        let animation = page.build_animation_frame(80, 24);
+
+        for plain in [&frame, &animation] {
+            assert!(!plain.contains("\x1b[48;5;16m"));
+        }
+        assert_eq!(on_black(&frame), black_frame);
+        assert_eq!(on_black(&animation), black_animation);
+    }
+
+    #[test]
+    fn test_once_frame_without_black_background_paints_no_block() {
+        // Erasing cells would remove what the terminal shows behind the page
+        let mut page = page_with_one_scheduled_game().with_ignore_height_limit(true);
+        page.black_background = false;
+        let frame = page.build_frame(80).unwrap();
+        assert!(!frame.contains("\x1b[48;5;16m"));
+        assert!(!frame.contains("\x1b[80X"));
+        assert!(frame.contains("TPS"));
+    }
 
     #[test]
     fn test_header_text_shows_weekday_and_year() {

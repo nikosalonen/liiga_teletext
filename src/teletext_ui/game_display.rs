@@ -119,6 +119,7 @@ impl TeletextPage {
                     is_shootout,
                     goal_events,
                     played_time,
+                    series_score,
                     ..
                 } = row
                 {
@@ -137,7 +138,7 @@ impl TeletextPage {
                         play_off_phase: None,
                         play_off_pair: None,
                         play_off_req_wins: None,
-                        series_score: None,
+                        series_score: series_score.clone(),
                         is_placeholder: false,
                     })
                 } else {
@@ -170,15 +171,8 @@ impl TeletextPage {
         let games_for_layout = self.extract_games_for_layout(visible_rows);
         let terminal_width = self.layout_width() as usize;
 
-        let layout_config = if self.wide_mode && self.can_fit_two_pages() {
-            // In wide mode, calculate layout for individual columns (approximately 60 chars each)
-            let wide_column_width = 60; // Typical wide mode column width
-            ColumnLayoutManager::new_for_wide_mode_column(wide_column_width, CONTENT_MARGIN)
-                .calculate_wide_mode_layout(&games_for_layout)
-        } else {
-            ColumnLayoutManager::new(terminal_width, CONTENT_MARGIN)
-                .calculate_layout(&games_for_layout)
-        };
+        let layout_config = ColumnLayoutManager::new(terminal_width, CONTENT_MARGIN)
+            .calculate_layout(&games_for_layout);
 
         for row in visible_rows {
             match row {
@@ -326,7 +320,7 @@ impl TeletextPage {
         };
 
         if !time_display.is_empty() && !score_display.is_empty() {
-            // For ongoing games: show time on the left, score aligned with finished games on the right
+            // For ongoing games: score in the same column as finished games, game clock after it
             let line = *current_line;
             let home_pos = CONTENT_MARGIN + 1;
             let separator_pos = home_pos + layout_config.home_team_width;
@@ -347,17 +341,27 @@ impl TeletextPage {
                 away_team,
                 layout_config.away_team_width,
             ));
+            // The layout leaves room for 5 characters. A clock of 100:00 or
+            // more moves left when it would wrap to the next row.
+            let clock_column = layout_config.clock_column.min(
+                (self.layout_width() as usize + 1).saturating_sub(time_display.chars().count()),
+            );
+            // On narrow screens the score moves left so that it and its
+            // suffix never touch the clock
+            let score_column = layout_config
+                .score_column
+                .min(clock_column.saturating_sub(score_display.chars().count() + 1));
             buffer.push_str(&ansi::text_at(
                 line,
-                layout_config.time_column,
-                text_fg_code,
-                &time_display,
+                score_column,
+                result_color,
+                &score_display,
             ));
             buffer.push_str(&ansi::text_at(
                 line,
-                layout_config.score_column,
-                result_color,
-                &score_display,
+                clock_column,
+                text_fg_code,
+                &time_display,
             ));
         } else {
             // For scheduled/final games: show time or score on the right
@@ -670,10 +674,10 @@ impl TeletextPage {
                 .saturating_sub(name_start)
                 .saturating_sub(goal_type_reservation)
         } else {
-            // For away team: calculate space until time column
+            // For away team: calculate space until score column
             let name_start = column_offset + 3;
             layout_config
-                .time_column
+                .score_column
                 .saturating_sub(name_start)
                 .saturating_sub(goal_type_reservation)
                 .saturating_sub(1)
@@ -773,8 +777,8 @@ impl TeletextPage {
                 let separator_start = home_pos + layout_config.home_team_width;
                 separator_start + layout_config.separator_width / 2
             } else {
-                // For away team: use the time column position minus some margin
-                layout_config.time_column.saturating_sub(2) // Leave space before time column
+                // For away team: leave one empty column before the score column
+                layout_config.score_column.saturating_sub(1)
             };
 
             if goal_type_end_position <= boundary_column {
@@ -859,6 +863,7 @@ impl TeletextPage {
 mod tests {
     use super::*;
     use crate::data_fetcher::GoalEventData;
+    use crate::testing_utils::{TestDataBuilder, column_of};
 
     /// Renders one finished playoff game (with series dots and a scorer for
     /// each team) the way the normal-mode page draws it, at a fixed 80-column
@@ -955,6 +960,175 @@ mod tests {
                 .replace("Hämäläinen", "Hamalainen"),
             ascii
         );
+    }
+
+    /// Draws `games` the way the single-column page does at `width` columns, on
+    /// a screen tall enough for all of them.
+    fn render_at(games: &[GameData], width: u16) -> Vec<String> {
+        let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "RUNKOSARJA");
+        page.set_terminal_width(width);
+        page.set_screen_height(100);
+        for game in games {
+            page.add_game_result(crate::teletext_ui::GameResultData::new(game));
+        }
+
+        let (rows, _) = page.get_page_content();
+        let mut buffer = String::new();
+        let mut current_line = 4;
+        page.render_normal_mode_content(&mut buffer, &rows, &mut current_line, 231, 46, 46);
+        crate::testing_utils::screen_rows(&buffer)
+    }
+
+    /// The first drawn row that contains `text`.
+    fn row_with<'a>(rows: &'a [String], text: &str) -> &'a str {
+        rows.iter()
+            .find(|row| row.contains(text))
+            .unwrap_or_else(|| panic!("no row with {text:?} in {rows:#?}"))
+    }
+
+    fn scheduled_game(home_team: &str, away_team: &str) -> GameData {
+        let mut game = TestDataBuilder::create_basic_game(home_team, away_team);
+        game.score_type = ScoreType::Scheduled;
+        game.time = "17.00".to_string();
+        game.result = String::new();
+        game
+    }
+
+    fn away_goal(scorer: &str, goal_types: &[&str]) -> GoalEventData {
+        let mut goal = TestDataBuilder::create_goal_event(scorer, 12, 0, 1, false);
+        goal.goal_types = goal_types.iter().map(|t| t.to_string()).collect();
+        goal
+    }
+
+    #[test]
+    fn test_clock_past_100_minutes_stays_on_its_row() {
+        let mut game = TestDataBuilder::create_basic_game("Tappara", "HIFK");
+        game.score_type = ScoreType::Ongoing;
+        game.result = "3-2".to_string();
+        game.is_overtime = true;
+        game.played_time = 102 * 60 + 5;
+        game.play_off_phase = Some(1);
+        game.play_off_pair = Some(1);
+        game.play_off_req_wins = Some(4);
+        // A long scorer line pushes the clock column to the right edge
+        game.goal_events = vec![away_goal("Abcdefghijkl", &["YV", "IM"])];
+
+        for width in [64, 50, 44] {
+            let rows = render_at(std::slice::from_ref(&game), width);
+            let row = row_with(&rows, "Tappara");
+
+            // `screen_rows` doesn't wrap, so check the row ends on screen too
+            assert!(row.contains("102:05"), "{width}: {row:?}");
+            assert!(row.chars().count() <= width as usize, "{width}: {row:?}");
+            assert!(
+                rows.iter().all(|row| !row.starts_with('5')),
+                "{width}: {rows:#?}"
+            );
+            let score_end = column_of(row, "3-2 ja").unwrap() + "3-2 ja".len();
+            assert!(
+                column_of(row, "102:05").unwrap() > score_end,
+                "{width}: {row:?}"
+            );
+        }
+
+        // Where the longer clock fits, it stays in the clock column
+        let games = std::slice::from_ref(&game);
+        let clock_column = ColumnLayoutManager::new(80, CONTENT_MARGIN)
+            .calculate_layout(games)
+            .clock_column;
+        let rows = render_at(games, 80);
+        assert_eq!(
+            column_of(row_with(&rows, "Tappara"), "102:05"),
+            Some(clock_column)
+        );
+    }
+
+    #[test]
+    fn test_live_finished_and_scheduled_games_share_the_score_column() {
+        let mut finished = TestDataBuilder::create_basic_game("Tappara", "HIFK");
+        finished.result = "2-3".to_string();
+        finished.goal_events = vec![away_goal("Abcdefghijkl", &["AV", "TM"])];
+        let mut live = TestDataBuilder::create_live_game("Ilves", "Lukko", "1-3");
+        live.played_time = 1872;
+        let scheduled = scheduled_game("Kärpät", "Ässät");
+
+        let rows = render_at(&[finished, live, scheduled], 80);
+        let finished_row = row_with(&rows, "Tappara");
+        let live_row = row_with(&rows, "Ilves");
+        let scheduled_row = row_with(&rows, "Kärpät");
+
+        assert_eq!(column_of(finished_row, "2-3"), Some(51));
+        assert_eq!(column_of(live_row, "1-3"), Some(51));
+        assert_eq!(column_of(live_row, "31:12"), Some(59));
+        assert_eq!(column_of(scheduled_row, "17.00"), Some(51));
+    }
+
+    #[test]
+    fn test_score_column_leaves_room_for_long_team_names() {
+        let rows = render_at(&[scheduled_game("Kärpät", "Ässät")], 80);
+        let scheduled_row = row_with(&rows, "Kärpät");
+
+        assert_eq!(column_of(scheduled_row, "17.00"), Some(49));
+    }
+
+    #[test]
+    fn test_series_dots_leave_room_for_the_score() {
+        let mut finished = TestDataBuilder::create_basic_game("Tappara", "Away Team Long Name");
+        finished.result = "2-1".to_string();
+        finished.series_score = Some(crate::data_fetcher::models::PlayoffSeriesScore {
+            home_team_wins: 2,
+            away_team_wins: 1,
+            req_wins: 4,
+        });
+        let mut live = finished.clone();
+        live.score_type = ScoreType::Ongoing;
+        live.played_time = 1872;
+
+        for width in [70, 80, 120] {
+            for game in [&finished, &live] {
+                let rows = render_at(std::slice::from_ref(game), width);
+                let row = row_with(&rows, "Tappara");
+
+                assert!(
+                    row.contains("Away Team Long Name ●○○○ 2-1"),
+                    "{width}: {row:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_clock_and_goal_types_fit_with_the_longest_content() {
+        let mut live = TestDataBuilder::create_live_game("Ilves", "Lukko", "1-3");
+        live.played_time = 1872;
+        live.goal_events = vec![away_goal("Abcdefghijklmnopqrst", &["YV", "AV", "TM"])];
+
+        for width in [70, 77, 80, 120] {
+            let rows = render_at(std::slice::from_ref(&live), width);
+            let live_row = row_with(&rows, "Ilves");
+            let goal_row = row_with(&rows, "Abcde");
+
+            assert!(live_row.trim_end().ends_with("31:12"));
+            assert!(live_row.trim_end().chars().count() <= width as usize);
+            let types = column_of(goal_row, "YV AV TM").expect("goal types cut");
+            assert!(types + 8 < column_of(live_row, "1-3").unwrap());
+        }
+    }
+
+    #[test]
+    fn test_live_overtime_score_and_clock_do_not_touch_on_narrow_screens() {
+        let mut live = TestDataBuilder::create_live_game("Ilves", "Lukko", "3-2");
+        live.is_overtime = true;
+        live.played_time = 3730;
+
+        for width in [50, 60, 69] {
+            let rows = render_at(std::slice::from_ref(&live), width);
+            let live_row = row_with(&rows, "Ilves");
+
+            assert!(live_row.contains("3-2 ja "));
+            assert!(live_row.trim_end().ends_with("62:10"));
+            assert!(live_row.trim_end().chars().count() <= width as usize);
+        }
     }
 
     /// Strips ANSI escape sequences (CSI and OSC) to recover visible text

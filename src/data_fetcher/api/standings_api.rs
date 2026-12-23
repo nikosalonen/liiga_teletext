@@ -156,6 +156,7 @@ mod tests {
             api_domain,
             log_file_path: None,
             http_timeout_seconds: 1,
+            ..Config::default()
         }
     }
 

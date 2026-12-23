@@ -1179,6 +1179,7 @@ mod tests {
             api_domain: "http://localhost:0".to_string(),
             log_file_path: None,
             http_timeout_seconds: 1,
+            ..Config::default()
         }
     }
 

@@ -96,6 +96,7 @@ fn run(home: &TempDir, args: &[&str], env: &[(&str, &str)], input: &str) -> Run 
         .env_remove("LIIGA_API_DOMAIN")
         .env_remove("LIIGA_LOG_FILE")
         .env_remove("LIIGA_HTTP_TIMEOUT")
+        .env_remove("LIIGA_BLACK_BACKGROUND")
         // Nothing here needs the internet; this stops the version check
         .env("HTTPS_PROXY", "http://127.0.0.1:9")
         .env("NO_PROXY", "127.0.0.1")
@@ -172,6 +173,92 @@ fn set_log_file_keeps_an_invalid_config_file() {
         result.stderr
     );
     assert_eq!(std::fs::read_to_string(&config_path).unwrap(), broken);
+}
+
+#[test]
+fn set_black_background_saves_the_choice_and_keeps_the_rest() {
+    let home = tempfile::tempdir().unwrap();
+    let config_path = write_config(
+        home.path(),
+        &format!("api_domain = \"{FILE_DOMAIN}\"\nhttp_timeout_seconds = 25\n"),
+    );
+
+    for (choice, saved_line) in [
+        ("off", "black_background = false"),
+        ("on", "black_background = true"),
+    ] {
+        let result = run(&home, &["--set-black-background", choice], &[], "");
+
+        assert!(result.status.success(), "{}", result.stderr);
+        let saved = std::fs::read_to_string(&config_path).unwrap();
+        assert!(saved.contains(saved_line), "{choice}: {saved}");
+        assert!(saved.contains(FILE_DOMAIN), "{saved}");
+        assert!(saved.contains("http_timeout_seconds = 25"), "{saved}");
+    }
+}
+
+#[test]
+fn set_black_background_keeps_a_saved_http_address() {
+    // Nothing tests the address here, so changing it could break the app
+    let home = tempfile::tempdir().unwrap();
+    let saved_address = "api_domain = \"http://localhost:8080\"\n";
+    let config_path = write_config(home.path(), saved_address);
+
+    let result = run(&home, &["--set-black-background", "off"], &[], "");
+
+    assert!(result.status.success(), "{}", result.stderr);
+    let saved = std::fs::read_to_string(&config_path).unwrap();
+    assert!(saved.contains(saved_address), "{saved}");
+}
+
+#[test]
+fn list_config_names_the_environment_only_when_its_background_is_used() {
+    let home = tempfile::tempdir().unwrap();
+    write_config(
+        home.path(),
+        &format!("api_domain = \"{FILE_DOMAIN}\"\nblack_background = false\n"),
+    );
+
+    for (value, from_env) in [("on", true), ("maybe", false)] {
+        let env = [("LIIGA_BLACK_BACKGROUND", value)];
+        let stdout = run(&home, &["--list-config"], &env, "").stdout;
+
+        assert!(stdout.contains("Black Background"), "{stdout}");
+        assert_eq!(
+            stdout.contains("Black Background (from env)"),
+            from_env,
+            "{value}: {stdout}"
+        );
+    }
+}
+
+/// Black in the 256-color palette, as a background.
+const BLACK_BACKGROUND: &str = "\x1b[48;5;16m";
+
+#[test]
+fn black_background_follows_the_config_file_and_the_environment() {
+    let home = tempfile::tempdir().unwrap();
+    let api = start_server("400 Bad Request");
+    let once = |config: &str, env: &[(&str, &str)]| {
+        write_config(home.path(), &format!("api_domain = \"{api}\"\n{config}"));
+        let stdout = run(&home, &["--once"], env, "").stdout;
+        assert!(stdout.contains("Virhe haettaessa otteluita"), "{stdout}");
+        stdout.contains(BLACK_BACKGROUND)
+    };
+
+    assert!(once("", &[]), "on by default");
+    assert!(!once("black_background = false\n", &[]), "off in the file");
+    assert!(
+        !once("", &[("LIIGA_BLACK_BACKGROUND", "off")]),
+        "off for one run"
+    );
+    assert!(
+        once(
+            "black_background = false\n",
+            &[("LIIGA_BLACK_BACKGROUND", "on")]
+        ),
+        "the environment wins over the file"
+    );
 }
 
 const PROMPT: &str = "API DOMAIN CONFIGURATION";
