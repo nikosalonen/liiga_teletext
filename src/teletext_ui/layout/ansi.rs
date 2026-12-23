@@ -6,6 +6,29 @@
 use super::config::LayoutConfig;
 use crate::teletext_ui::CONTENT_MARGIN;
 
+/// Color 16 is black in the 256-color palette, whatever the terminal theme.
+const BLACK_BACKGROUND: &str = "\x1b[48;5;16m";
+
+/// `text` drawn on black. A plain reset also drops the background, so black is
+/// set again after every one. Empty text stays empty, because the event loop
+/// skips empty animation frames.
+pub fn on_black(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let blackened = text.replace("\x1b[0m", &format!("\x1b[0m{BLACK_BACKGROUND}"));
+    format!("{BLACK_BACKGROUND}{blackened}\x1b[0m")
+}
+
+/// Erases `width` cells on each of the first `rows` lines, which fills them
+/// with the current background. Erasing, unlike printing spaces, never wraps
+/// in a terminal that is narrower than the page.
+pub fn black_block(rows: usize, width: u16) -> String {
+    (1..=rows)
+        .map(|line| format!("{}\x1b[{width}X", position_code(line, 1)))
+        .collect()
+}
+
 /// Moves the cursor to `line`, `column`.
 pub fn position_code(line: usize, column: usize) -> String {
     format!("\x1b[{line};{column}H")
@@ -109,5 +132,21 @@ mod tests {
                 home_pos + 11,
             )
         );
+    }
+
+    #[test]
+    fn test_on_black_sets_black_again_after_every_reset() {
+        assert_eq!(
+            on_black("\x1b[38;5;46m3-2\x1b[0m rl"),
+            "\x1b[48;5;16m\x1b[38;5;46m3-2\x1b[0m\x1b[48;5;16m rl\x1b[0m"
+        );
+        // The event loop skips empty animation frames
+        assert_eq!(on_black(""), "");
+    }
+
+    #[test]
+    fn test_black_block_erases_cells_instead_of_printing_spaces() {
+        // Printed spaces would wrap in a terminal narrower than the page
+        assert_eq!(black_block(2, 80), "\x1b[1;1H\x1b[80X\x1b[2;1H\x1b[80X");
     }
 }

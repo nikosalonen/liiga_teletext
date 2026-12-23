@@ -12,7 +12,6 @@ use crate::teletext_ui::core::get_ansi_code;
 use crate::ui::teletext::colors::*;
 use crate::ui::teletext::loading_indicator::LoadingIndicator;
 use crossterm::style::Color;
-use std::io::Stdout;
 
 /// Context for rendering the footer
 pub struct FooterContext<'a> {
@@ -151,7 +150,6 @@ fn build_footer_segments(ctx: &FooterContext<'_>) -> Vec<FooterSegment> {
 
 /// Renders footer with view-mode-aware Fastext-style controls
 pub fn render_footer_with_view(
-    _stdout: &mut Stdout,
     buffer: &mut String,
     ctx: &FooterContext<'_>,
 ) -> Result<(), AppError> {
@@ -339,7 +337,6 @@ mod tests {
     #[test]
     fn test_footer_games_view_with_bracket_data() {
         let mut buffer = String::new();
-        let mut stdout = std::io::stdout();
         let ctx = FooterContext {
             footer_y: 23,
             width: 80,
@@ -351,7 +348,7 @@ mod tests {
             show_today_shortcut: false,
             has_bracket_data: true,
         };
-        render_footer_with_view(&mut stdout, &mut buffer, &ctx).unwrap();
+        render_footer_with_view(&mut buffer, &ctx).unwrap();
         assert!(buffer.contains("p=Pudotuspeli"));
         assert!(buffer.contains("s=Taulukko"));
     }
@@ -371,7 +368,7 @@ mod tests {
                 show_today_shortcut: false,
                 has_bracket_data: false,
             };
-            render_footer_with_view(&mut std::io::stdout(), &mut buffer, &ctx).unwrap();
+            render_footer_with_view(&mut buffer, &ctx).unwrap();
             assert_eq!(buffer.contains("(Ei päivity)"), !retrying);
         }
     }
@@ -379,7 +376,6 @@ mod tests {
     #[test]
     fn test_footer_games_view_without_bracket_data() {
         let mut buffer = String::new();
-        let mut stdout = std::io::stdout();
         let ctx = FooterContext {
             footer_y: 23,
             width: 80,
@@ -391,7 +387,7 @@ mod tests {
             show_today_shortcut: false,
             has_bracket_data: false,
         };
-        render_footer_with_view(&mut stdout, &mut buffer, &ctx).unwrap();
+        render_footer_with_view(&mut buffer, &ctx).unwrap();
         assert!(!buffer.contains("p=Pudotuspeli"));
         assert!(buffer.contains("s=Taulukko"));
     }
@@ -399,7 +395,6 @@ mod tests {
     #[test]
     fn test_footer_bracket_view_keys() {
         let mut buffer = String::new();
-        let mut stdout = std::io::stdout();
         let ctx = FooterContext {
             footer_y: 23,
             width: 80,
@@ -411,7 +406,7 @@ mod tests {
             show_today_shortcut: false,
             has_bracket_data: true,
         };
-        render_footer_with_view(&mut stdout, &mut buffer, &ctx).unwrap();
+        render_footer_with_view(&mut buffer, &ctx).unwrap();
         // 's' switches to standings from bracket view and is advertised as a Fastext block
         assert!(buffer.contains("s=Taulukko"));
         // Bracket view exits via 'p' (back to games)
@@ -422,7 +417,6 @@ mod tests {
     #[test]
     fn test_footer_calendar_view_keys() {
         let mut buffer = String::new();
-        let mut stdout = std::io::stdout();
         let ctx = FooterContext {
             footer_y: 23,
             width: 80,
@@ -434,7 +428,7 @@ mod tests {
             show_today_shortcut: false,
             has_bracket_data: true,
         };
-        render_footer_with_view(&mut stdout, &mut buffer, &ctx).unwrap();
+        render_footer_with_view(&mut buffer, &ctx).unwrap();
         assert!(buffer.contains("Enter=Avaa"));
         assert!(buffer.contains("⇧←→Kuukausi"));
         assert!(buffer.contains("k=Takaisin"));
@@ -445,7 +439,6 @@ mod tests {
     #[test]
     fn test_footer_games_view_advertises_calendar() {
         let mut buffer = String::new();
-        let mut stdout = std::io::stdout();
         let ctx = FooterContext {
             footer_y: 23,
             width: 100,
@@ -457,14 +450,13 @@ mod tests {
             show_today_shortcut: false,
             has_bracket_data: false,
         };
-        render_footer_with_view(&mut stdout, &mut buffer, &ctx).unwrap();
+        render_footer_with_view(&mut buffer, &ctx).unwrap();
         assert!(buffer.contains("k=Kalenteri"));
     }
 
     #[test]
     fn test_footer_fastext_blocks_use_colored_backgrounds() {
         let mut buffer = String::new();
-        let mut stdout = std::io::stdout();
         let ctx = FooterContext {
             footer_y: 23,
             width: 80,
@@ -476,7 +468,7 @@ mod tests {
             show_today_shortcut: false,
             has_bracket_data: true,
         };
-        render_footer_with_view(&mut stdout, &mut buffer, &ctx).unwrap();
+        render_footer_with_view(&mut buffer, &ctx).unwrap();
         // All four Fastext background colors should appear (red, green, yellow, blue)
         assert!(buffer.contains("\x1b[48;5;196m"));
         assert!(buffer.contains("\x1b[48;5;46m"));
@@ -490,7 +482,6 @@ mod tests {
     #[test]
     fn test_footer_drops_optional_hints_when_too_narrow() {
         let mut buffer = String::new();
-        let mut stdout = std::io::stdout();
         let ctx = FooterContext {
             footer_y: 23,
             width: 60, // too narrow for all games-view segments
@@ -502,7 +493,7 @@ mod tests {
             show_today_shortcut: true,
             has_bracket_data: true,
         };
-        render_footer_with_view(&mut stdout, &mut buffer, &ctx).unwrap();
+        render_footer_with_view(&mut buffer, &ctx).unwrap();
         // Plain optional hints are dropped before any Fastext block
         assert!(!buffer.contains("(Ei päivity)"));
         assert!(buffer.contains("s=Taulukko"));
@@ -540,7 +531,6 @@ mod tests {
     #[test]
     fn test_footer_none_view_mode() {
         let mut buffer = String::new();
-        let mut stdout = std::io::stdout();
         let ctx = FooterContext {
             footer_y: 23,
             width: 80,
@@ -552,7 +542,7 @@ mod tests {
             show_today_shortcut: false,
             has_bracket_data: false,
         };
-        render_footer_with_view(&mut stdout, &mut buffer, &ctx).unwrap();
+        render_footer_with_view(&mut buffer, &ctx).unwrap();
         assert!(buffer.contains("s=Taulukko"));
     }
 }

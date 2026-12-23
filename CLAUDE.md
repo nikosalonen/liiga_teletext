@@ -71,7 +71,7 @@ Rendering:
 - **`data_fetcher/cache/`** — Multi-level TTL caching (HTTP responses, tournaments, games, goals, players) and persistent disk-backed player name store
 - **`data_fetcher/player_names/`** — Name formatting and disambiguation (e.g., "Saarela #7")
 - **`teletext_ui/`** — Teletext page structure, rendering pipeline, pagination, display modes, standings display, bracket display, season utils
-- **`teletext_ui/layout/`** — Column layout management, ANSI cache, layout config
+- **`teletext_ui/layout/`** — Column layout management, ANSI cache, layout config. Frames are made black by `ansi::on_black`, so new drawing code needs no background of its own
 - **`ui/interactive/`** — Interactive event loop: state management, navigation, refresh coordination, input handling, change detection, standings/series display
 - **`schemas/`** — JSON schemas for API responses (game schedule, game details)
 - **`ui/components/`** — Team abbreviations

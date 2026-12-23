@@ -1,6 +1,7 @@
 // src/teletext_ui/indicators.rs - Loading indicators, error warnings, and state management utilities
 
 use super::core::TeletextPage;
+use super::layout::ansi::on_black;
 use crate::ui::teletext::loading_indicator::LoadingIndicator;
 
 impl TeletextPage {
@@ -65,7 +66,7 @@ impl TeletextPage {
                 auto_refresh.current_frame(),
             );
         }
-        buffer
+        on_black(&buffer)
     }
 
     /// Shows an error warning indicator in the footer

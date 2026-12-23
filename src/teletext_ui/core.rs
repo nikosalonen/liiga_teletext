@@ -6,6 +6,7 @@ use crate::data_fetcher::models::PlayoffSeriesScore;
 use crate::data_fetcher::processors::should_show_todays_games;
 use crate::error::AppError;
 use crate::local_time;
+use crate::teletext_ui::layout::ansi::{black_block, on_black};
 use crossterm::{execute, style::Print};
 use jiff::civil::Date;
 use std::cell::Cell;
@@ -415,6 +416,20 @@ impl TeletextPage {
             width
         };
 
+        let buffer = self.build_frame(width)?;
+
+        // Write entire buffer in one operation (minimizes flicker)
+        execute!(stdout, Print(buffer))?;
+
+        // Show cursor again
+        execute!(stdout, crossterm::cursor::Show)?;
+
+        stdout.flush()?;
+        Ok(())
+    }
+
+    /// Builds everything `render_buffered` prints, for a screen `width` columns wide.
+    pub(super) fn build_frame(&self, width: u16) -> Result<String, AppError> {
         // Get content for current page to calculate buffer size
         let (visible_rows, _) = self.get_page_content();
 
@@ -574,7 +589,6 @@ impl TeletextPage {
             });
 
             super::footer::render_footer_with_view(
-                stdout,
                 &mut buffer,
                 &super::footer::FooterContext {
                     footer_y,
@@ -598,14 +612,18 @@ impl TeletextPage {
             }
         }
 
-        // Write entire buffer in one operation (minimizes flicker)
-        execute!(stdout, Print(buffer))?;
+        // --once doesn't clear the screen, so it paints its own black block
+        // under the content, down to the footer
+        if self.ignore_height_limit {
+            let rows = if self.show_footer {
+                super::footer::calculate_footer_position(true, current_line, self.screen_height) + 1
+            } else {
+                current_line
+            };
+            buffer.insert_str(0, &black_block(rows, width));
+        }
 
-        // Show cursor again
-        execute!(stdout, crossterm::cursor::Show)?;
-
-        stdout.flush()?;
-        Ok(())
+        Ok(on_black(&buffer))
     }
 
     // --- Mode utility methods ---
@@ -732,6 +750,55 @@ mod tests {
     use crate::teletext_ui::formatting::get_team_abbreviation;
     use crate::ui::teletext::{CompactModeValidation, TerminalWidthValidation};
     use crossterm::style::Color;
+
+    fn assert_all_black(frame: &str) {
+        let body = frame
+            .strip_suffix("\x1b[0m")
+            .expect("frame must end with a plain reset");
+        assert!(body.starts_with("\x1b[48;5;16m"));
+        assert_eq!(
+            body.matches("\x1b[0m").count(),
+            body.matches("\x1b[0m\x1b[48;5;16m").count()
+        );
+    }
+
+    fn page_with_one_scheduled_game() -> TeletextPage {
+        let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA");
+        let mut game = crate::testing_utils::TestDataBuilder::create_basic_game("TPS", "HIFK");
+        game.score_type = ScoreType::Scheduled;
+        game.result = String::new();
+        page.add_game_result(GameResultData::new(&game));
+        page
+    }
+
+    #[test]
+    fn test_interactive_frame_is_all_black() {
+        let mut page = page_with_one_scheduled_game();
+        page.set_screen_height(24);
+        let frame = page.build_frame(80).unwrap();
+        assert_all_black(&frame);
+        // The clear fills the screen with the background set before it
+        assert!(frame.starts_with("\x1b[48;5;16m\x1b[H\x1b[0J"));
+    }
+
+    #[test]
+    fn test_animation_frame_is_all_black() {
+        let mut page = TeletextPage::new(221, "TEST", "TEST");
+        page.set_screen_height(20);
+        page.show_auto_refresh_indicator();
+        assert_all_black(&page.build_animation_frame(80, 20));
+    }
+
+    #[test]
+    fn test_once_frame_paints_a_block_down_to_the_footer() {
+        // Game on row 4, footer on row 7
+        let page = page_with_one_scheduled_game().with_ignore_height_limit(true);
+        let frame = page.build_frame(80).unwrap();
+        assert_all_black(&frame);
+        assert!(frame.contains("\x1b[7;1H\x1b[80X"));
+        assert!(!frame.contains("\x1b[8;1H\x1b[80X"));
+        assert!(!frame.contains("\x1b[0J"));
+    }
 
     #[test]
     fn test_header_text_shows_weekday_and_year() {
