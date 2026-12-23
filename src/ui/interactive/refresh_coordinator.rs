@@ -159,6 +159,15 @@ fn page_for_blank_screen(
     }
 
     if result.had_error {
+        // The "page not found" page stays, with the warning in its footer. The
+        // games under it may still be at hand, and 221 brings them back.
+        let on_not_found_page = state
+            .current_page()
+            .is_some_and(TeletextPage::is_not_found_page);
+        if on_not_found_page && !entering_games_view {
+            return None;
+        }
+
         let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA")
             .with_video_links_disabled(config.disable_links)
             .with_compact_mode(config.compact_mode)
@@ -2717,6 +2726,22 @@ mod tests {
         .expect("the not-found page shows nothing of the games view");
 
         assert!(page.has_error_message("Ei otteluita päivälle"));
+    }
+
+    #[test]
+    fn test_failed_refresh_leaves_not_found_page_on_screen() {
+        // An error page here would hide the last good games: 221 brings them
+        // back from the not-found page, but does nothing on an error page
+        let mut state = InteractiveState::new(Some("2026-09-28".to_string()));
+        state.set_current_page(navigation_manager::create_page_not_found_page(999, 0));
+        let config = blank_screen_test_config();
+
+        assert!(page_for_blank_screen(&state, &empty_result(true), &config, false).is_none());
+
+        // 221 was typed, but there were no games to bring back
+        let page = page_for_blank_screen(&state, &empty_result(true), &config, true)
+            .expect("the games view needs a page of its own");
+        assert!(page.has_error_message("Otteluiden haku epäonnistui."));
     }
 
     #[test]
