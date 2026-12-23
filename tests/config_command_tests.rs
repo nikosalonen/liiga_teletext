@@ -262,7 +262,7 @@ fn failed_once_prints_the_error_and_exits_with_1() {
 fn once_with_missing_games_shows_the_rest_and_exits_with_1() {
     let home = tempfile::tempdir().unwrap();
     // Next year, because past dates use another endpoint
-    let next_year = jiff::ZonedDateTime::now().year() + 1;
+    let next_year = liiga_teletext::local_time::today().year() + 1;
     let date = format!("{next_year}-04-10");
     let api = start_server_without_playoffs(&date);
 

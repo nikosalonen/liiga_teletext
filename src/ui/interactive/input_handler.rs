@@ -169,6 +169,20 @@ where
     None
 }
 
+/// The 30 dates before `date`, nearest first.
+fn dates_before(date: Date) -> impl Iterator<Item = String> {
+    (1..=30)
+        .filter_map(move |days: i64| date.checked_sub(days.days()).ok())
+        .map(|date| date.to_string())
+}
+
+/// The 60 dates after `date`, nearest first.
+fn dates_after(date: Date) -> impl Iterator<Item = String> {
+    (1..=60)
+        .filter_map(move |days: i64| date.checked_add(days.days()).ok())
+        .map(|date| date.to_string())
+}
+
 /// Finds the previous date with games by checking dates going backwards.
 /// Returns None if no games are found within the current season or a reasonable time range.
 /// Prevents navigation to previous season games for better UX.
@@ -213,19 +227,16 @@ async fn find_previous_date_with_games(current_date: &str) -> Option<String> {
 
     // Search up to 30 days in the past, stopping at the previous season
     // boundary and giving up once the time budget is spent.
-    let candidates = (1..=30)
-        .filter_map(|days_back: i64| current_parsed.checked_sub(days_back.days()).ok())
-        .map(|date| date.to_string())
-        .take_while(|date_string| {
-            let previous_season = would_be_previous_season(date_string);
-            if previous_season {
-                tracing::info!(
-                    "Reached previous season boundary at {}, stopping navigation (use -d flag for historical games)",
-                    date_string
-                );
-            }
-            !previous_season
-        });
+    let candidates = dates_before(current_parsed).take_while(|date_string| {
+        let previous_season = would_be_previous_season(date_string);
+        if previous_season {
+            tracing::info!(
+                "Reached previous season boundary at {}, stopping navigation (use -d flag for historical games)",
+                date_string
+            );
+        }
+        !previous_season
+    });
 
     let result = search_dates_with_budget(
         candidates,
@@ -353,12 +364,8 @@ async fn find_next_date_with_games(current_date: &str) -> Option<String> {
 
     // Search up to 60 days in the future (handles off-season periods),
     // giving up once the time budget is spent.
-    let candidates = (1..=60)
-        .filter_map(|days_ahead: i64| current_parsed.checked_add(days_ahead.days()).ok())
-        .map(|date| date.to_string());
-
     let result = search_dates_with_budget(
-        candidates,
+        dates_after(current_parsed),
         remaining_budget(),
         probe_timeout,
         |date_string, timeout| probe_date(date_string, timeout, forward_search_hit),
@@ -893,6 +900,17 @@ mod tests {
     #[test]
     fn test_forward_search_hit_rejects_earlier_date() {
         assert_eq!(forward_search_hit("2026-08-08", "2026-08-05"), None);
+    }
+
+    #[test]
+    fn test_date_search_goes_the_right_way_day_by_day() {
+        let before: Vec<_> = dates_before(day("2027-01-02")).collect();
+        assert_eq!(before[..3], ["2027-01-01", "2026-12-31", "2026-12-30"]);
+        assert_eq!(before.last().unwrap(), "2026-12-03");
+
+        let after: Vec<_> = dates_after(day("2026-12-30")).collect();
+        assert_eq!(after[..3], ["2026-12-31", "2027-01-01", "2027-01-02"]);
+        assert_eq!(after.last().unwrap(), "2027-02-28");
     }
 
     #[tokio::test]

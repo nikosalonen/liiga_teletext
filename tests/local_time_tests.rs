@@ -8,7 +8,7 @@
 #![cfg(unix)]
 
 use jiff::civil::Date;
-use jiff::tz::TimeZone;
+use jiff::tz::{Offset, TimeZone};
 use jiff::{Timestamp, ZonedDateTime};
 use liiga_teletext::data_fetcher::api::{
     determine_fetch_date_with_time, is_historical_date_with_current_time,
@@ -18,6 +18,10 @@ use liiga_teletext::data_fetcher::models::ScheduleApiGame;
 use liiga_teletext::data_fetcher::models::calendar::{SeasonCalendar, season_for_date};
 use liiga_teletext::data_fetcher::processors::{format_time, should_show_todays_games_with_time};
 use liiga_teletext::error::AppError;
+use liiga_teletext::local_time;
+use liiga_teletext::testing_utils::TestDataBuilder;
+use liiga_teletext::timezone_check::{self, TimezoneProblem};
+use liiga_teletext::ui::interactive::navigation_manager::starts_after_today;
 use std::process::Command;
 
 const FINLAND: Option<&str> = Some("Europe/Helsinki");
@@ -258,7 +262,68 @@ fn past_seasons_are_told_by_the_local_date() {
     });
 }
 
-/// Checks nothing on a machine that is set to UTC.
+#[test]
+fn now_and_today_are_in_the_zone_of_the_user() {
+    // It is never the UTC date in both places at once
+    for zone in ["Pacific/Kiritimati", "Pacific/Pago_Pago"] {
+        in_zone(
+            Some(zone),
+            "now_and_today_are_in_the_zone_of_the_user",
+            || {
+                let zone = TimeZone::get(&std::env::var("TZ").unwrap()).unwrap();
+                let expected = || Timestamp::now().to_zoned_datetime(zone.clone());
+                assert_eq!(local_time::now().offset(), expected().offset());
+
+                let before = expected().date();
+                let today = local_time::today();
+                assert!((before..=expected().date()).contains(&today), "{today}");
+            },
+        );
+    }
+}
+
+#[test]
+fn a_game_is_after_today_from_the_next_local_midnight() {
+    in_zone(
+        FINLAND,
+        "a_game_is_after_today_from_the_next_local_midnight",
+        || {
+            let is_after_today = |date: Date, hour, minute| {
+                let mut game = TestDataBuilder::create_basic_game("TPS", "HIFK");
+                let start = date.at(hour, minute, 0, 0);
+                let start = start.to_zoned_datetime(TimeZone::system()).unwrap();
+                game.start = start.timestamp().to_string();
+                starts_after_today(&game)
+            };
+            let today = local_time::today();
+            assert!(!is_after_today(today, 23, 59));
+            // 21:00 or 22:00 UTC, which is still today in UTC
+            assert!(is_after_today(today.tomorrow().unwrap(), 0, 0));
+        },
+    );
+}
+
+/// Checks nothing on a machine that is at UTC+00:00 now. CI runs this file
+/// again with the machine set to Finland.
+#[test]
+fn tz_forcing_utc_is_reported() {
+    in_zone(Some("UTC"), "tz_forcing_utc_is_reported", || {
+        let machine_zone = TimeZone::try_system_with_tz_env(None).unwrap();
+        let machine_offset = Timestamp::now().to_zoned_datetime(machine_zone).offset();
+        // The check needs the link, because it names the machine's zone
+        if machine_offset == Offset::UTC || std::fs::read_link("/etc/localtime").is_err() {
+            return;
+        }
+        let problem = timezone_check::check();
+        assert!(
+            matches!(&problem, Some(TimezoneProblem::TzEnvForcesUtc { tz_value, .. }) if tz_value == "UTC"),
+            "{problem:?}"
+        );
+    });
+}
+
+/// Checks nothing on a machine whose zone is at UTC+00:00 in December. CI runs
+/// this file again with the machine set to Finland.
 #[test]
 fn unreadable_tz_falls_back_to_the_zone_of_the_machine() {
     const TEST: &str = "unreadable_tz_falls_back_to_the_zone_of_the_machine";

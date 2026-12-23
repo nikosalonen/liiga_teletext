@@ -11,10 +11,10 @@
 //! - `TZ` is set to UTC, or to an empty value, on a machine that is configured
 //!   for another zone. `jiff` obeys `TZ`, so this is not an error to it.
 //! - The machine's zone data can't be read. `TimeZone::try_system()` returns an
-//!   error then, and `local_time::zone` falls back to UTC. The binary carries
-//!   its own copy of the time zone database for systems without
-//!   `/usr/share/zoneinfo`, so this is rare: the zone must be missing from that
-//!   copy too.
+//!   error then, and `local_time::zone` falls back to UTC. This is rare: `jiff`
+//!   looks the zone up by name in the system's time zone database, or in the
+//!   binary's own copy when the system has no database at all, and if that
+//!   fails it reads `/etc/localtime` itself.
 //!
 //! # Reading the machine's zone without going through `TZ`
 //!
@@ -39,9 +39,9 @@ const ZONEINFO_MARKER: &str = "/zoneinfo/";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TimezoneProblem {
     /// `TZ` resolves to UTC and overrides the machine's configured zone. Covers
-    /// both an explicit `TZ=UTC` and an empty `TZ`, which POSIX also defines as
-    /// UTC and which usually comes from a shell or wrapper exporting a variable
-    /// that was never assigned.
+    /// both an explicit `TZ=UTC` and an empty `TZ`, which `jiff` reads as UTC,
+    /// as most Unix tools do, and which usually comes from a shell or wrapper
+    /// exporting a variable that was never assigned.
     TzEnvForcesUtc {
         tz_value: String,
         system_zone: String,

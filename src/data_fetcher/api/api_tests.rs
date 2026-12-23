@@ -15,7 +15,7 @@ use super::season_utils::is_historical_date_with_current_time;
 #[cfg(test)]
 use super::tournament_api::{
     NextGames, best_next_game_date, best_previous_game_date, fetch_day_data, fetch_tournament_data,
-    find_future_games_fallback, handle_no_games_found,
+    find_future_games_fallback, handle_no_games_found, should_use_this_date,
 };
 #[cfg(test)]
 use super::tournament_logic::{build_tournament_list_fallback, determine_active_tournaments};
@@ -2990,6 +2990,15 @@ mod tests {
             previous_game_date: previous_game_date.map(str::to_string),
             next_game_date: next_game_date.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn test_regular_season_within_a_week_beats_an_earlier_date() {
+        let practice = Some("2026-09-05".to_string());
+        let use_regular_season =
+            |date| should_use_this_date(&practice, date, "runkosarja", "2026-09-01");
+        assert!(use_regular_season("2026-09-08"));
+        assert!(!use_regular_season("2026-09-09"));
     }
 
     #[test]

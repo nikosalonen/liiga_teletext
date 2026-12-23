@@ -34,8 +34,8 @@ mod tests {
 
     #[test]
     fn binary_carries_its_own_zone_data() {
-        // Without jiff's `tzdb-bundle-always` feature, game times are in UTC on
-        // a system that has no /usr/share/zoneinfo
+        // Without jiff's `tzdb-bundle-always` feature, a system that names its
+        // zone but has no /usr/share/zoneinfo shows game times in UTC
         assert!(TimeZoneDatabase::bundled().get("Europe/Helsinki").is_ok());
     }
 }
