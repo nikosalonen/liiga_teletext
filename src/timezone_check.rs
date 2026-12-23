@@ -277,9 +277,11 @@ fn is_utc_equivalent(zone: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::tz::TimeZoneDatabase;
 
+    /// Doesn't use the system's zone data: Ubuntu's has no `Universal` or `Zulu`.
     fn zone(name: &str) -> TimeZone {
-        TimeZone::get(name).unwrap()
+        TimeZoneDatabase::bundled().get(name).unwrap()
     }
 
     /// The time zone that a rule such as `EET-2` in `TZ` gives. It has no name.
