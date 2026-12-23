@@ -140,16 +140,16 @@ async fn test_ansi_positioning_code_correctness() {
         expected_away_position + 20
     );
 
-    // Verify time and score columns are within terminal bounds
-    assert!(
-        layout_config.time_column < 80,
-        "Time column {} should be within terminal width",
-        layout_config.time_column
-    );
+    // Verify score and clock columns are within terminal bounds
     assert!(
         layout_config.score_column < 80,
         "Score column {} should be within terminal width",
         layout_config.score_column
+    );
+    assert!(
+        layout_config.clock_column < 80,
+        "Clock column {} should be within terminal width",
+        layout_config.clock_column
     );
 
     println!("✓ ANSI positioning calculations are correct for layout system");
@@ -311,15 +311,15 @@ async fn test_complete_game_display_scenarios_wide_mode() {
     let layout_manager = ColumnLayoutManager::new(136, CONTENT_MARGIN);
     let layout_config = layout_manager.calculate_layout(&games);
 
-    // Verify wide mode layout has more space for content
+    // The score clears the teams and the clock follows it
     assert!(
-        layout_config.time_column > 60,
-        "Wide mode should have time column positioned further right ({})",
-        layout_config.time_column
+        layout_config.score_column >= 49,
+        "Score column should clear the away team name ({})",
+        layout_config.score_column
     );
     assert!(
-        layout_config.score_column > layout_config.time_column,
-        "Score column should be after time column in wide mode"
+        layout_config.clock_column > layout_config.score_column,
+        "Clock column should be after score column in wide mode"
     );
 
     // Create wide mode page
@@ -428,17 +428,17 @@ async fn test_layout_system_integration_different_widths() {
             if width < 80 { "fallback" } else { "normal" }
         );
 
-        // Time and score columns should fit within terminal width
-        assert!(
-            layout_config.time_column < width,
-            "Time column {} should fit within terminal width {}",
-            layout_config.time_column,
-            width
-        );
+        // Score and clock columns should fit within terminal width
         assert!(
             layout_config.score_column < width,
             "Score column {} should fit within terminal width {}",
             layout_config.score_column,
+            width
+        );
+        assert!(
+            layout_config.clock_column < width,
+            "Clock column {} should fit within terminal width {}",
+            layout_config.clock_column,
             width
         );
 

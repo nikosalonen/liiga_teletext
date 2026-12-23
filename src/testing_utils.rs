@@ -1,6 +1,64 @@
 use crate::data_fetcher::models::{GameData, GoalEvent, GoalEventData, ScheduleGame, ScheduleTeam};
 use crate::teletext_ui::ScoreType;
 
+/// The text a terminal would show for `rendered`, one string per row; index 0
+/// is row 1. Follows `ESC[row;colH` moves and newlines, and drops colors and
+/// links.
+pub fn screen_rows(rendered: &str) -> Vec<String> {
+    let mut screen: Vec<Vec<char>> = Vec::new();
+    let (mut row, mut col) = (0, 0);
+    let mut chars = rendered.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => {
+                row += 1;
+                col = 0;
+            }
+            '\x1b' => match chars.next() {
+                Some('[') => {
+                    let mut params = String::new();
+                    for n in chars.by_ref() {
+                        if n.is_ascii_alphabetic() {
+                            if n == 'H' {
+                                let mut parts = params.split(';').map(|p| p.parse().unwrap_or(1));
+                                row = parts.next().unwrap_or(1usize).saturating_sub(1);
+                                col = parts.next().unwrap_or(1usize).saturating_sub(1);
+                            }
+                            break;
+                        }
+                        params.push(n);
+                    }
+                }
+                Some(']') => {
+                    for n in chars.by_ref() {
+                        if n == '\x07' {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {
+                if screen.len() <= row {
+                    screen.resize(row + 1, Vec::new());
+                }
+                if screen[row].len() <= col {
+                    screen[row].resize(col + 1, ' ');
+                }
+                screen[row][col] = c;
+                col += 1;
+            }
+        }
+    }
+    screen.into_iter().map(String::from_iter).collect()
+}
+
+/// The 1-based screen column where `text` starts in `row`. Counts characters,
+/// not bytes, so names with Ä and Ö don't shift the result.
+pub fn column_of(row: &str, text: &str) -> Option<usize> {
+    row.find(text).map(|byte| row[..byte].chars().count() + 1)
+}
+
 /// Test utilities for creating mock data and testing scenarios
 pub struct TestDataBuilder;
 

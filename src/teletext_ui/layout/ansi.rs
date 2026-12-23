@@ -60,7 +60,7 @@ pub fn separator_at(line: usize, column: usize, color: u8) -> String {
 }
 
 /// A whole game line: home team, separator, away team, then `time_score` at
-/// the layout's time column in `result_color`.
+/// the layout's score column in `result_color`.
 pub fn game_line_at(
     line: usize,
     layout: &LayoutConfig,
@@ -82,7 +82,7 @@ pub fn game_line_at(
         separator_at(line, separator_pos, text_color),
         color_position_code(line, away_pos, text_color),
         away_team.chars().take(away_width).collect::<String>(),
-        color_position_code(line, layout.time_column, result_color),
+        color_position_code(line, layout.score_column, result_color),
     )
 }
 
@@ -119,7 +119,7 @@ mod tests {
             home_team_width: 6,
             separator_width: 5,
             away_team_width: 6,
-            time_column: 20,
+            score_column: 20,
             ..LayoutConfig::default()
         };
         let line = game_line_at(4, &layout, "TPS", "HIFK", "3-2", 231, 46);

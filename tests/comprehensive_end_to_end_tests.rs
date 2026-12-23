@@ -284,26 +284,26 @@ async fn test_different_terminal_sizes_comprehensive() {
         // For wider terminals, columns should fit comfortably
         if width >= 100 {
             assert!(
-                layout_config.time_column < width - 10,
-                "Time column {} should fit comfortably within terminal width {}",
-                layout_config.time_column,
+                layout_config.score_column < width - 10,
+                "Score column {} should fit comfortably within terminal width {}",
+                layout_config.score_column,
                 width
             );
             assert!(
-                layout_config.score_column < width,
-                "Score column {} should fit within terminal width {}",
-                layout_config.score_column,
+                layout_config.clock_column < width,
+                "Clock column {} should fit within terminal width {}",
+                layout_config.clock_column,
                 width
             );
         } else {
             // For narrow terminals, just verify columns are positioned reasonably
             assert!(
-                layout_config.time_column > 0,
-                "Time column should be positioned"
+                layout_config.score_column > 0,
+                "Score column should be positioned"
             );
             assert!(
-                layout_config.score_column > layout_config.time_column,
-                "Score column should be after time column"
+                layout_config.clock_column > layout_config.score_column,
+                "Clock column should be after score column"
             );
         }
 
