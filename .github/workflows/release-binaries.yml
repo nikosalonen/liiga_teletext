@@ -70,6 +70,15 @@ jobs:
           AWS_LC_SYS_PREBUILT_NASM: 1
         run: cargo build --release --locked --target ${{ matrix.target }}
 
+      # The Intel machine can't run this binary, and macOS refuses to start an
+      # Apple Silicon binary without a valid signature.
+      - name: Check the Mac binary
+        if: contains(matrix.target, 'apple')
+        run: |
+          binary="target/${{ matrix.target }}/release/liiga_teletext"
+          lipo "$binary" -verify_arch arm64
+          codesign --verify --strict --verbose "$binary"
+
       - name: Stage binary
         shell: bash
         run: |
