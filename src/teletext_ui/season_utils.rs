@@ -218,6 +218,7 @@ mod tests {
     #[serial]
     async fn counts_days_with_the_configured_api() {
         let server = MockServer::start().await;
+        crate::data_fetcher::cache::clear_all_caches().await;
         let config = config_for(&server, schedule_starting_in(12)).await;
 
         assert_eq!(
@@ -230,6 +231,7 @@ mod tests {
     #[serial]
     async fn slow_schedule_does_not_hold_up_the_page() {
         let server = MockServer::start().await;
+        crate::data_fetcher::cache::clear_all_caches().await;
         let slow = schedule_starting_in(12).set_delay(Duration::from_secs(5));
         let config = config_for(&server, slow).await;
 
@@ -247,6 +249,7 @@ mod tests {
         // During the playoffs the next season isn't published, and the games
         // page is rebuilt every 15 seconds
         let server = MockServer::start().await;
+        crate::data_fetcher::cache::clear_all_caches().await;
         let config = config_for(&server, ResponseTemplate::new(404)).await;
 
         assert_eq!(days_until_regular_season(&config, TIME_LIMIT).await, None);

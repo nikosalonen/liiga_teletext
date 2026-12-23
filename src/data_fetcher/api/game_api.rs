@@ -9,7 +9,7 @@ use crate::data_fetcher::cache::{
     persistence::{PLAYER_NAME_STORE, PlayerName},
 };
 use crate::data_fetcher::models::{
-    DetailedGame, DetailedGameResponse, GameData, GoalEvent, GoalEventData, Player,
+    DayGames, DetailedGame, DetailedGameResponse, GameData, GoalEvent, GoalEventData, Player,
     ScheduleApiGame, ScheduleGame, ScheduleResponse, ScheduleTeam,
 };
 use crate::data_fetcher::player_names::format_for_display;
@@ -28,7 +28,8 @@ use tracing::{debug, error, info, warn};
 use super::date_logic::parse_date_and_season;
 use super::fetch_utils::fetch;
 use super::tournament_logic::{
-    TournamentType, fetch_tournament_games, historical_tournaments_for_month,
+    TournamentGames, TournamentType, fetch_tournament_games, fetch_tournament_games_with_failures,
+    historical_tournaments_for_month,
 };
 use super::urls::build_game_url;
 use crate::data_fetcher::models::calendar::season_for_date;
@@ -785,11 +786,14 @@ fn schedule_game_from_api_game(
 
 /// Fetches games for a specific date from a historical season using the schedule endpoint.
 /// This is used when the date-based games endpoint doesn't support historical data.
+///
+/// Returns an error when no games were found and a tournament failed, because
+/// its games may be the ones that are missing.
 pub(super) async fn fetch_historical_games(
     client: &Client,
     config: &Config,
     date: &str,
-) -> Result<Vec<GameData>, AppError> {
+) -> Result<DayGames, AppError> {
     info!("Fetching historical games for date: {date}");
 
     // August practice games belong to the season they open, so split seasons
@@ -803,12 +807,15 @@ pub(super) async fn fetch_historical_games(
     let tournaments = historical_tournaments_for_month(month);
 
     // Fetch games from all relevant tournaments
-    let all_schedule_games = fetch_tournament_games(client, config, &tournaments, season).await?;
-
-    if all_schedule_games.is_empty() {
-        debug!("No games found in any tournament for season {season}");
-        return Ok(Vec::new());
-    }
+    let TournamentGames {
+        games: all_schedule_games,
+        mut failed,
+    } = fetch_tournament_games_with_failures(client, config, &tournaments, season).await?;
+    let day_games = |games, complete| DayGames {
+        games,
+        date: date.to_string(),
+        complete,
+    };
 
     // Check if any games have playoff data before cloning for series calculation
     let has_playoff_games = all_schedule_games
@@ -824,7 +831,11 @@ pub(super) async fn fetch_historical_games(
     let matching_games = filter_games_by_date(all_schedule_games, date);
 
     if matching_games.is_empty() {
-        return Ok(Vec::new());
+        debug!("No games on {date} in the fetched schedules of season {season}");
+        return match failed.pop() {
+            Some((_, error)) => Err(error),
+            None => Ok(day_games(Vec::new(), true)),
+        };
     }
 
     // Convert ScheduleApiGame to ScheduleGame format with detailed data
@@ -853,7 +864,7 @@ pub(super) async fn fetch_historical_games(
         calculate_series_scores(schedule, &mut games, date);
     }
 
-    Ok(games)
+    Ok(day_games(games, failed.is_empty()))
 }
 
 /// Fills in playoff series scores for games from the date-based games endpoint.

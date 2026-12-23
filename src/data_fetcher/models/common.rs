@@ -39,6 +39,18 @@ impl GameData {
     }
 }
 
+/// The games of one date.
+#[derive(Debug, Clone)]
+pub struct DayGames {
+    pub games: Vec<GameData>,
+    /// The date of the games. A later one than was asked for when that day
+    /// has no games.
+    pub date: String,
+    /// False when the fetch of a tournament failed, so `games` may lack some
+    /// of the date's games.
+    pub complete: bool,
+}
+
 pub trait HasTeams {
     fn home_team(&self) -> &dyn HasGoalEvents;
     fn away_team(&self) -> &dyn HasGoalEvents;

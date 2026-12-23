@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 use crate::data_fetcher::cache::persistence::PLAYER_NAME_STORE;
-use crate::data_fetcher::models::GameData;
+use crate::data_fetcher::models::{DayGames, GameData};
 use crate::error::AppError;
 use tracing::{info, instrument, warn};
 
@@ -15,7 +15,7 @@ use super::season_utils::{is_historical_date, should_use_schedule_for_playoffs};
 // Game-specific API operations available from sibling game_api module
 use super::game_api::{add_series_scores, fetch_historical_games, process_games};
 // Tournament logic available from sibling tournament_logic module
-use super::tournament_logic::determine_active_tournaments;
+use super::tournament_logic::{ActiveTournaments, determine_active_tournaments};
 // Tournament-specific API operations available from sibling tournament_api module
 use super::tournament_api::{
     best_next_game_date, best_previous_game_date, determine_return_date, fetch_day_data,
@@ -72,10 +72,20 @@ fn ensure_api_domain_allows_network() -> Result<(), AppError> {
 ///     Ok(())
 /// }
 /// ```
-#[instrument(skip(custom_date))]
+///
+/// Games of a tournament that failed are left out silently; use
+/// [`fetch_day_games`] to learn that some may be missing.
 pub async fn fetch_liiga_data(
     custom_date: Option<String>,
 ) -> Result<(Vec<GameData>, String), AppError> {
+    fetch_day_games(custom_date)
+        .await
+        .map(|day| (day.games, day.date))
+}
+
+/// [`fetch_liiga_data`], also telling whether all games of the date are there.
+#[instrument(skip(custom_date))]
+pub async fn fetch_day_games(custom_date: Option<String>) -> Result<DayGames, AppError> {
     info!("Starting to fetch Liiga data");
 
     ensure_api_domain_allows_network()?;
@@ -111,12 +121,15 @@ pub async fn fetch_liiga_data(
         );
         let historical_games = fetch_historical_games(&client, &config, &date).await?;
         PLAYER_NAME_STORE.save_to_disk().await;
-        return Ok((historical_games, date));
+        return Ok(historical_games);
     }
 
     // Build the list of tournaments to fetch based on tournament lifecycle
-    let (tournaments, cached_responses) =
-        determine_active_tournaments(&client, &config, &date).await?;
+    let ActiveTournaments {
+        names: tournaments,
+        responses: cached_responses,
+        complete,
+    } = determine_active_tournaments(&client, &config, &date).await?;
 
     // First try to fetch data for the current date
     info!(
@@ -133,14 +146,14 @@ pub async fn fetch_liiga_data(
     )
     .await?;
 
-    let (response_data, earliest_date) = if let Some(responses) = games_option {
+    let (response_data, earliest_date, complete) = if let Some(responses) = games_option {
         info!(
             "Found games for the current date. Number of responses: {}",
             responses.len()
         );
-        (responses, None)
+        (responses, None, complete)
     } else {
-        handle_no_games_found(
+        let next = handle_no_games_found(
             &client,
             &config,
             &tournaments,
@@ -148,7 +161,8 @@ pub async fn fetch_liiga_data(
             tournament_responses,
             is_pre_noon_cutoff,
         )
-        .await?
+        .await?;
+        (next.responses, next.date, complete && next.complete)
     };
 
     // Process games if we found any
@@ -180,7 +194,11 @@ pub async fn fetch_liiga_data(
     // Persist any newly cached player names to disk
     PLAYER_NAME_STORE.save_to_disk().await;
 
-    Ok((all_games, return_date))
+    Ok(DayGames {
+        games: all_games,
+        date: return_date,
+        complete,
+    })
 }
 
 /// Returns the API's `previousGameDate` hint for the given date: the latest
@@ -326,16 +344,15 @@ async fn fetch_day_responses_for_hint(
     config: &Config,
     date: &str,
 ) -> Option<std::collections::HashMap<String, crate::data_fetcher::models::ScheduleResponse>> {
-    let (tournaments, cached_responses) =
-        match determine_active_tournaments(client, config, date).await {
-            Ok(result) => result,
-            Err(e) => {
-                warn!("Failed to build tournament list for date hint: {e}");
-                return None;
-            }
-        };
+    let active = match determine_active_tournaments(client, config, date).await {
+        Ok(active) => active,
+        Err(e) => {
+            warn!("Failed to build tournament list for date hint: {e}");
+            return None;
+        }
+    };
 
-    match fetch_day_data(client, config, &tournaments, date, &[], &cached_responses).await {
+    match fetch_day_data(client, config, &active.names, date, &[], &active.responses).await {
         Ok((_, tournament_responses)) => Some(tournament_responses),
         Err(e) => {
             warn!("Failed to fetch day data for date hint: {e}");

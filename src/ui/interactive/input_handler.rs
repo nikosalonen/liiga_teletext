@@ -687,8 +687,16 @@ pub(super) async fn handle_key_event(mut params: KeyEventParams<'_>) -> Result<b
                 handle_page_number_input(&mut params, c);
             }
             KeyCode::Char('r') => {
+                // The last refresh failed or missed some games, so retry it even
+                // on a page or date that is not refreshed otherwise
+                let retry_pending = params
+                    .current_page
+                    .as_ref()
+                    .is_some_and(TeletextPage::is_error_warning_active);
+
                 // Check if auto-refresh is disabled - ignore manual refresh too
-                if let Some(page) = params.current_page.as_ref()
+                if !retry_pending
+                    && let Some(page) = params.current_page.as_ref()
                     && page.is_auto_refresh_disabled()
                 {
                     tracing::info!("Manual refresh ignored - auto-refresh is disabled");
@@ -697,7 +705,8 @@ pub(super) async fn handle_key_event(mut params: KeyEventParams<'_>) -> Result<b
 
                 // Don't refresh games of a historical date. The calendar shows
                 // a season, not the games date, so the check doesn't apply there.
-                if !matches!(*params.current_view, ViewMode::Calendar)
+                if !retry_pending
+                    && !matches!(*params.current_view, ViewMode::Calendar)
                     && let Some(date) = params.current_date
                     && is_historical_date(date)
                 {
@@ -1390,6 +1399,28 @@ mod tests {
         state.press(KeyCode::Char('r'), KeyModifiers::NONE).await;
 
         assert!(!state.needs_refresh);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_manual_refresh_retries_a_failed_fetch() {
+        // The date and page that otherwise ignore 'r': nothing on them changes,
+        // but the games, or some of them, have not been fetched yet
+        for failed in [true, false] {
+            let mut page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA");
+            page.set_auto_refresh_disabled(true);
+            if failed {
+                page.show_error_warning();
+            }
+            let mut state = KeyEventState::new();
+            state.current_page = Some(page);
+            state.current_date = Some("2025-01-15".to_string());
+            state.last_manual_refresh = Instant::now() - Duration::from_secs(20);
+
+            state.press(KeyCode::Char('r'), KeyModifiers::NONE).await;
+
+            assert_eq!(state.needs_refresh, failed);
+        }
     }
 
     #[tokio::test]

@@ -122,6 +122,7 @@ fn season_for_date(year: i32, month: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
 
     #[test]
     fn test_season_during_regular_season_and_playoffs() {
@@ -194,8 +195,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_lookahead_falls_back_to_previous_season_when_next_empty() {
         let server = wiremock::MockServer::start().await;
+        crate::data_fetcher::cache::clear_all_caches().await;
         let empty = serde_json::json!({"season": [], "playoffsLines": []});
         mount_standings(
             &server,
@@ -219,8 +222,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_lookahead_falls_back_to_previous_season_when_next_missing() {
         let server = wiremock::MockServer::start().await;
+        crate::data_fetcher::cache::clear_all_caches().await;
         mount_standings(&server, 2027, wiremock::ResponseTemplate::new(404)).await;
         mount_standings(
             &server,
@@ -238,8 +243,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_no_fallback_outside_lookahead_window() {
         let server = wiremock::MockServer::start().await;
+        crate::data_fetcher::cache::clear_all_caches().await;
         let empty = serde_json::json!({"season": [], "playoffsLines": []});
         mount_standings(
             &server,

@@ -107,6 +107,20 @@ fn is_unavailability_error(error: &AppError) -> bool {
     )
 }
 
+/// Whether the error means that the tournament has no games, not that it
+/// failed. "Not found" always does. From a tournament that has never answered,
+/// so do 502 and 503, which it may give until it is published, and the 403 the
+/// API gives for a tournament name it doesn't know.
+fn means_no_games(error: &AppError, has_answered: bool) -> bool {
+    error.is_not_found()
+        || !has_answered
+            && matches!(
+                error,
+                AppError::ApiServiceUnavailable { .. }
+                    | AppError::ApiClientError { status: 403, .. }
+            )
+}
+
 /// Whether the tournament failed recently and should be skipped for now. Never
 /// true for one that has answered, even when an overlapping check that started
 /// before the answer marked it.
@@ -216,8 +230,8 @@ pub async fn fetch_tournament_games(
 pub struct TournamentGames {
     pub games: Vec<ScheduleApiGame>,
     /// Tournaments other than `runkosarja` that failed with anything but
-    /// "not found". Their games are missing from `games`.
-    pub failed: Vec<TournamentType>,
+    /// "not found", and why. Their games are missing from `games`.
+    pub failed: Vec<(TournamentType, AppError)>,
 }
 
 /// [`fetch_tournament_games`], also naming the tournaments whose games are
@@ -286,7 +300,6 @@ pub async fn fetch_tournament_games_with_failures(
     let mut successful_fetches = 0;
     let mut failed_fetches = 0;
     let mut primary_fetch_error = None;
-    let mut secondary_fetch_error = None;
     let mut failed_tournaments = Vec::new();
 
     for result in results {
@@ -303,8 +316,7 @@ pub async fn fetch_tournament_games_with_failures(
                 if tournament == TournamentType::Runkosarja {
                     primary_fetch_error.get_or_insert(e);
                 } else {
-                    failed_tournaments.push(tournament);
-                    secondary_fetch_error.get_or_insert(e);
+                    failed_tournaments.push((tournament, e));
                 }
             }
         }
@@ -320,10 +332,8 @@ pub async fn fetch_tournament_games_with_failures(
     if let Some(error) = primary_fetch_error {
         return Err(error);
     }
-    if successful_fetches == 0
-        && let Some(error) = secondary_fetch_error
-    {
-        return Err(error);
+    if successful_fetches == 0 && !failed_tournaments.is_empty() {
+        return Err(failed_tournaments.swap_remove(0).1);
     }
     Ok(TournamentGames {
         games: all_schedule_games,
@@ -339,11 +349,9 @@ pub fn build_tournament_list_fallback(date: &str) -> Vec<&'static str> {
 /// What a tournament's availability check brought.
 enum TournamentCheck {
     Answered(ScheduleResponse),
-    /// The tournament isn't published, or has never answered. Its games, if it
-    /// has any, are left out without an error.
+    /// The tournament isn't published, so it has no games.
     Unpublished,
-    /// `runkosarja`, or a tournament that has answered before, failed. The
-    /// date may have games that are now missing.
+    /// The tournament failed. The date may have games that are now missing.
     Outage(AppError),
 }
 
@@ -389,8 +397,7 @@ async fn check_tournament(
             mark_answered(&config.api_domain, tournament).await;
             TournamentCheck::Answered(response)
         }
-        // "Not found" means the tournament has no games, not that it failed
-        Err(e) if is_published && !e.is_not_found() => {
+        Err(e) if !means_no_games(&e, is_published) => {
             warn!("Failed to fetch tournament {tournament}: {e}");
             TournamentCheck::Outage(e)
         }
@@ -411,6 +418,16 @@ async fn check_tournament(
     (tournament, check)
 }
 
+/// The tournaments to use for a date, from [`determine_active_tournaments`].
+#[derive(Debug)]
+pub struct ActiveTournaments {
+    pub names: Vec<&'static str>,
+    /// Day responses that were fetched to find out, by tournament key
+    pub responses: HashMap<String, ScheduleResponse>,
+    /// False when a tournament failed that may have games on the date
+    pub complete: bool,
+}
+
 /// Determines which tournaments are active by checking all tournament types in parallel.
 /// Uses the API's nextGameDate to determine when tournaments transition.
 /// Returns both the active tournaments and cached API responses to avoid double-fetching.
@@ -420,14 +437,15 @@ async fn check_tournament(
 /// - Processes results in priority order (preseason -> regular -> playoffs -> playout -> qualifications)
 /// - This naturally handles tournament transitions using API data
 ///
-/// Returns an error when no tournament has games on the date and `runkosarja`,
-/// or a tournament that has answered before, failed: the date may have games
-/// that could not be fetched, so it must not look like a day without any.
+/// Returns an error when no tournament has games on the date and one of them
+/// failed: the date may have games that could not be fetched, so it must not
+/// look like a day without any. When other tournaments do have games, the
+/// result is marked incomplete instead.
 pub async fn determine_active_tournaments(
     client: &Client,
     config: &Config,
     date: &str,
-) -> Result<(Vec<&'static str>, HashMap<String, ScheduleResponse>), AppError> {
+) -> Result<ActiveTournaments, AppError> {
     info!(
         "Determining active tournaments for date: {} using API nextGameDate logic",
         date
@@ -552,17 +570,22 @@ pub async fn determine_active_tournaments(
         }
     }
 
+    let complete = outage.is_none();
     if !found_games && let Some(error) = outage {
         return Err(error);
     }
 
     if active.is_empty() {
         warn!("No tournaments have future games, falling back to regular season");
-        Ok((vec!["runkosarja"], cached_responses))
+        active.push("runkosarja");
     } else {
         info!("Active tournaments selected: {:?}", active);
-        Ok((active, cached_responses))
     }
+    Ok(ActiveTournaments {
+        names: active,
+        responses: cached_responses,
+        complete,
+    })
 }
 
 #[cfg(test)]

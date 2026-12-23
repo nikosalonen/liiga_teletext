@@ -91,7 +91,7 @@ async fn main() -> Result<(), AppError> {
         }
         return match commands::handle_once_command(&args, version_check).await? {
             OnceOutcome::Shown => Ok(()),
-            // The page already shows the error. As above, drop the guard first.
+            // The user has already been told. As above, drop the guard first.
             OnceOutcome::FetchFailed => {
                 drop(_guard);
                 std::process::exit(1);

@@ -125,7 +125,7 @@ by side with connectors, with upcoming rounds as placeholders.
 | Option | Description |
 |---|---|
 | `-d, --date <DATE>` | Show games for a date (YYYY-MM-DD) |
-| `-o, --once` | Show the scores once and exit. Useful in scripts: the exit code is 1 if the scores can't be fetched |
+| `-o, --once` | Show the scores once and exit. Useful in scripts: the exit code is 1 if the scores, or some of them, can't be fetched |
 | `-c, --compact` | Compact layout with team abbreviations, 1 to 3 columns depending on terminal width |
 | `-w, --wide` | Two columns side by side, each with full game details. Needs a terminal 128+ characters wide |
 | `-p, --plain` | No clickable video links |

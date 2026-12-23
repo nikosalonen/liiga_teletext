@@ -297,6 +297,18 @@ pub(super) async fn fetch_day_data(
     Ok((None, tournament_responses))
 }
 
+/// The next games after a day without any, from [`handle_no_games_found`].
+#[derive(Debug)]
+pub(super) struct NextGames {
+    pub responses: Vec<ScheduleResponse>,
+    /// The date of the next games. `None` when it is not known, or when its
+    /// games could not be fetched: it must not look like a date without games.
+    pub date: Option<String>,
+    /// False when a fetch failed, so there may be games that are not in
+    /// `responses`, on `date` or before it.
+    pub complete: bool,
+}
+
 /// Processes next game dates when no games are found for the current date.
 /// Returns the best next game date and tournaments that have games on that date.
 /// Uses simple date comparison logic to find the best upcoming games.
@@ -306,7 +318,7 @@ pub(super) async fn process_next_game_dates(
     tournaments: &[&str],
     date: &str,
     tournament_responses: HashMap<String, ScheduleResponse>,
-) -> Result<(Option<String>, Vec<ScheduleResponse>), AppError> {
+) -> NextGames {
     let mut tournament_next_dates: HashMap<&str, String> = HashMap::new();
     let mut best_date: Option<String> = None;
 
@@ -377,6 +389,7 @@ pub(super) async fn process_next_game_dates(
                 }
             });
             let mut response_data = Vec::with_capacity(tournaments_to_fetch.len());
+            let mut complete = true;
             for (t, res) in join_all(futs).await {
                 match res {
                     Ok(resp) if !resp.games.is_empty() => {
@@ -392,10 +405,13 @@ pub(super) async fn process_next_game_dates(
                         "No games found for tournament {} on date {} despite next_game_date indicating games should exist",
                         t, next_date
                     ),
-                    Err(e) => error!(
-                        "Failed to fetch tournament data for {} on date {}: {}",
-                        t, next_date, e
-                    ),
+                    Err(e) => {
+                        error!(
+                            "Failed to fetch tournament data for {} on date {}: {}",
+                            t, next_date, e
+                        );
+                        complete = false;
+                    }
                 }
             }
 
@@ -412,7 +428,8 @@ pub(super) async fn process_next_game_dates(
                 )
                 .await
                 {
-                    Ok((next_games_option, _)) => {
+                    Ok((next_games_option, answers)) => {
+                        complete = answers.len() == tournaments_to_fetch.len();
                         if let Some(responses) = next_games_option {
                             info!("Found {} responses with fetch_day_data", responses.len());
                             response_data = responses;
@@ -421,26 +438,35 @@ pub(super) async fn process_next_game_dates(
                         }
                     }
                     Err(e) => {
-                        // Log the error but continue with empty response_data
-                        error!(
-                            "Failed to fetch next games with fetch_day_data: {}. Continuing with empty data.",
-                            e
-                        );
+                        error!("Failed to fetch next games with fetch_day_data: {e}");
+                        complete = false;
                     }
                 }
             }
 
-            Ok((Some(next_date), response_data))
+            NextGames {
+                responses: response_data,
+                date: Some(next_date),
+                complete,
+            }
         } else {
             info!(
                 "No tournaments have games on the earliest date: {}",
                 next_date
             );
-            Ok((Some(next_date), Vec::new()))
+            NextGames {
+                responses: Vec::new(),
+                date: Some(next_date),
+                complete: true,
+            }
         }
     } else {
         info!("No next game date found for any tournament");
-        Ok((None, Vec::new()))
+        NextGames {
+            responses: Vec::new(),
+            date: None,
+            complete: true,
+        }
     }
 }
 
@@ -450,7 +476,7 @@ pub(super) async fn find_future_games_fallback(
     client: &Client,
     config: &Config,
     current_date: &str,
-) -> Result<Option<(Vec<ScheduleResponse>, String)>, AppError> {
+) -> Result<NextGames, AppError> {
     info!(
         "Starting fallback search for future games from date: {}",
         current_date
@@ -467,6 +493,7 @@ pub(super) async fn find_future_games_fallback(
         }
     };
 
+    let mut complete = true;
     for _day_offset in 1..=7 {
         check_date = match check_date.succ_opt() {
             Some(date) => date,
@@ -499,7 +526,11 @@ pub(super) async fn find_future_games_fallback(
                         responses.len(),
                         date_str
                     );
-                    return Ok(Some((responses, date_str)));
+                    return Ok(NextGames {
+                        responses,
+                        date: Some(date_str),
+                        complete,
+                    });
                 }
             }
             Ok((None, _)) => {
@@ -508,16 +539,21 @@ pub(super) async fn find_future_games_fallback(
             Err(e) => {
                 warn!("Error fetching games for date {date_str}: {e}");
                 // Continue to next date even if this one fails
+                complete = false;
             }
         }
     }
 
     info!("No future games found in the next 7 days");
-    Ok(None)
+    Ok(NextGames {
+        responses: Vec::new(),
+        date: None,
+        complete,
+    })
 }
 
-/// Handles the case when no games are found for the current date.
-/// Returns the response data and earliest date for next games.
+/// Handles the case when no games are found for the current date: finds the
+/// next games.
 pub(super) async fn handle_no_games_found(
     client: &Client,
     config: &Config,
@@ -525,7 +561,7 @@ pub(super) async fn handle_no_games_found(
     date: &str,
     tournament_responses: HashMap<String, ScheduleResponse>,
     is_pre_noon_cutoff: bool,
-) -> Result<(Vec<ScheduleResponse>, Option<String>), AppError> {
+) -> Result<NextGames, AppError> {
     if is_pre_noon_cutoff {
         info!(
             "No games found for {} (pre-noon cutoff date). Searching for today's/future games as fallback.",
@@ -537,31 +573,32 @@ pub(super) async fn handle_no_games_found(
         info!("No games found for the current date, checking for next game dates");
     }
 
-    let (next_date, next_responses) =
-        process_next_game_dates(client, config, tournaments, date, tournament_responses).await?;
+    let hinted =
+        process_next_game_dates(client, config, tournaments, date, tournament_responses).await;
 
     // If we found games with next_game_date, return them
-    if !next_responses.is_empty() {
+    if !hinted.responses.is_empty() {
         info!(
             "Found {} responses with next_game_date",
-            next_responses.len()
+            hinted.responses.len()
         );
-        return Ok((next_responses, next_date));
+        return Ok(hinted);
     }
 
     // Fallback: try to find future games by checking upcoming dates
     info!("No next_game_date found, trying fallback mechanism to find future games");
-    let fallback_result = find_future_games_fallback(client, config, date).await?;
+    let mut found = find_future_games_fallback(client, config, date).await?;
+    found.complete &= hinted.complete;
 
-    if let Some((fallback_responses, fallback_date)) = fallback_result {
+    if found.responses.is_empty() {
+        info!("No future games found with any mechanism");
+        found.date = hinted.date.filter(|_| found.complete);
+    } else {
         info!(
-            "Found {} responses with fallback mechanism for date {}",
-            fallback_responses.len(),
-            fallback_date
+            "Found {} responses with fallback mechanism for date {:?}",
+            found.responses.len(),
+            found.date
         );
-        return Ok((fallback_responses, Some(fallback_date)));
     }
-
-    info!("No future games found with any mechanism");
-    Ok((Vec::new(), next_date))
+    Ok(found)
 }

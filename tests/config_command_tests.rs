@@ -46,6 +46,34 @@ fn start_server(status: &'static str) -> String {
     url
 }
 
+/// Starts a server where `tournament=playoffs` fails and every other
+/// tournament has one game on `date`.
+fn start_server_without_playoffs(date: &str) -> String {
+    let games = format!(
+        r#"{{"games":[{{"id":1,"season":2027,"start":"{date}T15:30:00Z","homeTeam":{{"teamId":"1:TPS","teamName":"TPS","goals":0,"goalEvents":[]}},"awayTeam":{{"teamId":"2:HIFK","teamName":"HIFK","goals":0,"goalEvents":[]}},"finishedType":null,"started":false,"ended":false,"gameTime":0,"serie":"RUNKOSARJA"}}],"previousGameDate":null,"nextGameDate":null}}"#
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0u8; 1024];
+            let length = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..length]).into_owned();
+            let (status, body) = if request.contains("tournament=playoffs") {
+                ("500 Internal Server Error", "")
+            } else {
+                ("200 OK", games.as_str())
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    url
+}
+
 /// How a run of the binary ended, and what it printed.
 struct Run {
     status: ExitStatus,
@@ -228,4 +256,28 @@ fn failed_once_prints_the_error_and_exits_with_1() {
         !result.stdout.contains("\x1b[0J"),
         "must not clear the terminal"
     );
+}
+
+#[test]
+fn once_with_missing_games_shows_the_rest_and_exits_with_1() {
+    let home = tempfile::tempdir().unwrap();
+    // Next year, because past dates use another endpoint
+    let next_year = chrono::Datelike::year(&chrono::Local::now()) + 1;
+    let date = format!("{next_year}-04-10");
+    let api = start_server_without_playoffs(&date);
+
+    let result = run(
+        &home,
+        &["--once", "--date", &date],
+        &[("LIIGA_API_DOMAIN", &api)],
+        "",
+    );
+
+    assert!(result.stdout.contains("TPS"), "stdout: {}", result.stdout);
+    assert!(
+        result.stderr.contains("some games may be missing"),
+        "stderr: {}",
+        result.stderr
+    );
+    assert_eq!(result.status.code(), Some(1));
 }

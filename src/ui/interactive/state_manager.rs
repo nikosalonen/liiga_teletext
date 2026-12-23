@@ -243,6 +243,9 @@ pub struct ChangeDetectionState {
     /// date leaves them in place, so they can belong to an earlier date than
     /// the one the games view is on.
     last_games_date: Option<String>,
+    /// Whether some games of the date may be missing from `last_games`,
+    /// because a tournament failed.
+    last_games_incomplete: bool,
     last_standings_hash: Option<u64>,
     last_bracket_hash: Option<u64>,
     /// The bracket on screen, kept so a resize can rebuild its page without
@@ -261,6 +264,7 @@ impl ChangeDetectionState {
             last_games_hash: 0,
             last_games: Vec::new(),
             last_games_date: None,
+            last_games_incomplete: false,
             last_standings_hash: None,
             last_bracket_hash: None,
             last_bracket: None,
@@ -292,6 +296,16 @@ impl ChangeDetectionState {
     /// Records the date `last_games` were fetched for.
     pub fn set_last_games_date(&mut self, date: Option<String>) {
         self.last_games_date = date;
+    }
+
+    /// Records whether some games may be missing from `last_games`.
+    pub fn set_last_games_incomplete(&mut self, incomplete: bool) {
+        self.last_games_incomplete = incomplete;
+    }
+
+    /// Whether some games may be missing from `last_games`.
+    pub fn last_games_incomplete(&self) -> bool {
+        self.last_games_incomplete
     }
 
     /// Whether `last_games` are the games of `date`, so the games page of

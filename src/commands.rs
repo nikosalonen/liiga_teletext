@@ -1,7 +1,8 @@
 use crate::cli::Args;
 use crate::config::Config;
 use crate::config::user_prompts::{prompt_for_api_domain, test_api_with_animation};
-use crate::data_fetcher::{fetch_liiga_data, is_historical_date};
+use crate::data_fetcher::models::DayGames;
+use crate::data_fetcher::{fetch_day_games, is_historical_date};
 use crate::error::AppError;
 use crate::self_update::{self, UpdateOutcome};
 use crate::teletext_ui::TeletextPage;
@@ -168,8 +169,8 @@ pub async fn handle_config_update_command(args: &Args) -> Result<(), AppError> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum OnceOutcome {
     Shown,
-    /// The games could not be fetched; the page says why. The process should
-    /// exit with an error code, so scripts notice.
+    /// The games, or some of them, could not be fetched, and the user has been
+    /// told. The process should exit with an error code, so scripts notice.
     FetchFailed,
 }
 
@@ -184,8 +185,12 @@ pub async fn handle_once_command(
 ) -> Result<OnceOutcome, AppError> {
     // In --once mode, don't show loading messages (only show in interactive mode)
 
-    let (games, fetched_date) = match fetch_liiga_data(args.date.clone()).await {
-        Ok((games, fetched_date)) => (games, fetched_date),
+    let DayGames {
+        games,
+        date: fetched_date,
+        complete,
+    } = match fetch_day_games(args.date.clone()).await {
+        Ok(day) => day,
         Err(e) => {
             let mut error_page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA")
                 .with_video_links_disabled(args.disable_links)
@@ -278,6 +283,10 @@ pub async fn handle_once_command(
     // Show version info after display if update is available
     version::report_version_check(version_check).await;
 
+    if !complete {
+        eprintln!("WARNING: part of the fetch failed, so some games may be missing");
+        return Ok(OnceOutcome::FetchFailed);
+    }
     Ok(OnceOutcome::Shown)
 }
 

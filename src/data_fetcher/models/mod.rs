@@ -8,7 +8,7 @@ pub mod schedule;
 pub mod standings;
 
 // Re-export all public types for backward compatibility
-pub use common::{GameData, HasGoalEvents, HasTeams, PlayoffSeriesScore};
+pub use common::{DayGames, GameData, HasGoalEvents, HasTeams, PlayoffSeriesScore};
 pub use detailed::{DetailedGame, DetailedGameResponse};
 // Only tests use this inside the crate. The library exports it as public API,
 // but the binary (which has private modules) would flag it as unused.
