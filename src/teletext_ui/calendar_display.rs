@@ -433,6 +433,35 @@ mod tests {
     }
 
     #[test]
+    fn test_week_numbers_at_the_year_change() {
+        // 1 January 2027 is a Friday in week 53 of 2026
+        let rows = render_calendar(
+            &calendar(&[]),
+            date("2027-01-01"),
+            date("2026-11-27"),
+            NARROW,
+            12,
+        );
+        let lines = plain_lines(&rows);
+
+        assert_eq!(lines[3], "53                   1   2   3");
+        assert_eq!(lines[4], " 1   4   5   6   7   8   9  10");
+        assert_eq!(lines[7], " 4  25  26  27  28  29  30  31");
+    }
+
+    #[test]
+    fn test_last_month_that_a_date_can_name() {
+        // `--date 9999-12-31` and k: the last week runs past the year 9999
+        let last_day = date("9999-12-31");
+        let rows = render_calendar(&calendar(&[]), last_day, last_day, NARROW, 12);
+        let lines = plain_lines(&rows);
+
+        assert_eq!(lines[0], "JOULUKUU 9999");
+        assert_eq!(lines[3], "48           1   2   3   4   5");
+        assert_eq!(lines[7], "52  27  28  29  30  31");
+    }
+
+    #[test]
     fn test_weeks_get_blank_rows_when_they_fit() {
         let rows = render_calendar(
             &calendar(&[]),
