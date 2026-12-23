@@ -18,6 +18,11 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.target }}
+    # Not for Dependabot's crate updates: four release builds per update are
+    # slow, and test.yml still tests those on Linux. Its GitHub Actions updates
+    # do get the dry run, because nothing else tests this workflow.
+    # head_ref is empty on tag pushes and manual runs, so those always build.
+    if: ${{ !startsWith(github.head_ref, 'dependabot/cargo/') }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
