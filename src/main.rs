@@ -65,9 +65,9 @@ async fn main() -> Result<(), AppError> {
         return commands::handle_config_update_command(&args).await;
     }
 
-    // Every game time is shown in local_time::zone(), which falls back to UTC
-    // when it cannot resolve the system zone. Catch that here so a whole page
-    // of times shifted by the local UTC offset is reported rather than
+    // Every game time is shown in local_time::zone(), which falls back to
+    // another zone when it cannot resolve the one the user asked for. Catch
+    // that here so a whole page of shifted times is reported rather than
     // displayed as if it were correct.
     let timezone_problem = timezone_check::check();
     if let Some(problem) = &timezone_problem {

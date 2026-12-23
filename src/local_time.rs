@@ -9,7 +9,7 @@ use jiff::{Timestamp, ZonedDateTime};
 ///
 /// Use this instead of `TimeZone::system()` and `ZonedDateTime::now()`. Those
 /// go straight to UTC when `TZ` can't be read, so a typo in it would shift
-/// every game time.
+/// every game time. `timezone_check` warns about such a `TZ`.
 pub fn zone() -> TimeZone {
     let machine_zone = || TimeZone::try_system_with_tz_env(None);
     if cfg!(windows) {

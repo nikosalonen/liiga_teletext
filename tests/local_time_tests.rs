@@ -307,19 +307,62 @@ fn a_game_is_after_today_from_the_next_local_midnight() {
 /// again with the machine set to Finland.
 #[test]
 fn tz_forcing_utc_is_reported() {
-    in_zone(Some("UTC"), "tz_forcing_utc_is_reported", || {
-        let machine_zone = TimeZone::try_system_with_tz_env(None).unwrap();
-        let machine_offset = Timestamp::now().to_zoned_datetime(machine_zone).offset();
-        // The check needs the link, because it names the machine's zone
-        if machine_offset == Offset::UTC || std::fs::read_link("/etc/localtime").is_err() {
-            return;
-        }
-        let problem = timezone_check::check();
-        assert!(
-            matches!(&problem, Some(TimezoneProblem::TzEnvForcesUtc { tz_value, .. }) if tz_value == "UTC"),
-            "{problem:?}"
+    for tz in [
+        "UTC",
+        "",
+        "utc",
+        ":UTC",
+        "UTC0",
+        "/usr/share/zoneinfo/Etc/UTC",
+    ] {
+        in_zone(Some(tz), "tz_forcing_utc_is_reported", || {
+            let tz = std::env::var("TZ").unwrap();
+            let machine_zone = TimeZone::try_system_with_tz_env(None).unwrap();
+            let machine_offset = Timestamp::now().to_zoned_datetime(machine_zone).offset();
+            // The check needs the link, because it names the machine's zone
+            if machine_offset == Offset::UTC || std::fs::read_link("/etc/localtime").is_err() {
+                return;
+            }
+            let problem = timezone_check::check();
+            assert!(
+                matches!(&problem, Some(TimezoneProblem::TzEnvForcesUtc { tz_value, .. }) if *tz_value == tz),
+                "{problem:?}"
+            );
+        });
+    }
+}
+
+/// Can't fail on a machine set to UTC. CI runs this file again with the machine
+/// set to Finland.
+#[test]
+fn tz_naming_a_real_zone_is_not_reported() {
+    // Europe/London is at UTC+00:00 in winter only, Reykjavik always
+    for tz in ["Europe/London", "Atlantic/Reykjavik", "America/New_York"] {
+        in_zone(Some(tz), "tz_naming_a_real_zone_is_not_reported", || {
+            assert_eq!(timezone_check::check(), None);
+        });
+    }
+}
+
+#[test]
+fn unreadable_tz_is_reported_with_the_zone_used_instead() {
+    for tz in ["helsinki", "EET-2EEST"] {
+        in_zone(
+            Some(tz),
+            "unreadable_tz_is_reported_with_the_zone_used_instead",
+            || {
+                let tz = std::env::var("TZ").unwrap();
+                let message = timezone_check::check().expect("no warning").message();
+                assert!(message.contains(&format!("'{tz}'")), "{message}");
+
+                let machine_zone = TimeZone::try_system_with_tz_env(None).unwrap();
+                // A copied /etc/localtime has no zone name
+                if let Some(name) = machine_zone.iana_name() {
+                    assert!(message.contains(name), "{message}");
+                }
+            },
         );
-    });
+    }
 }
 
 /// Checks nothing on a machine whose zone is at UTC+00:00 in December. CI runs

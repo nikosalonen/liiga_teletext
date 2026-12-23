@@ -164,9 +164,15 @@ These override the config file for one run. `--list-config` marks them with
 ### Timezone
 
 Game times use your local timezone. On macOS and Linux, the app checks at
-startup that it found your real timezone. If `TZ` forces UTC or the timezone
-data can't be read, every start time would be off by your UTC offset, so the
-app prints a warning. In interactive mode the warning appears after you quit.
+startup that it found your real timezone. It prints a warning when start times
+may be wrong:
+
+- `TZ` forces UTC on a machine set to another timezone
+- `TZ` can't be read, as in `TZ=helsinki`. The app then uses the machine's
+  timezone, which the warning names
+- the machine's timezone data can't be read
+
+In interactive mode the warning appears after you quit.
 
 ## Tournaments
 

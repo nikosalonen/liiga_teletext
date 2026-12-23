@@ -77,8 +77,8 @@ pub async fn run_interactive(
     // screen and is wiped when the guard drops at end of scope.
     drop(guard);
 
-    // Report a bad timezone before the version notice: it means every start
-    // time just shown on screen was wrong.
+    // Report a bad timezone before the version notice: it means the start
+    // times just shown on screen may all have been wrong.
     if let Some(problem) = &timezone_problem {
         eprintln!("WARNING: {}", problem.message());
     }
