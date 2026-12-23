@@ -975,7 +975,7 @@ impl RefreshCoordinator {
 
         // Always preserve the current page number before refresh, regardless of loading screen
         if let Some(page) = state.current_page() {
-            state.preserve_page(page.get_current_page());
+            state.preserve_page(page.position_in_view());
         }
 
         // Branch on view mode. Standings and Bracket are league-wide (not date-scoped),
@@ -2692,7 +2692,7 @@ mod tests {
         calendar.set_calendar_page(true);
         let mut loading = blank_screen_test_page();
         loading.set_is_loading_page(true);
-        let not_found = navigation_manager::create_page_not_found_page(999);
+        let not_found = navigation_manager::create_page_not_found_page(999, 0);
         for page in [calendar, loading, not_found, error_page_for_test()] {
             state.set_current_page(page);
             assert!(screen_lacks_games(&state, false), "{state:?}");
@@ -2706,7 +2706,7 @@ mod tests {
     #[test]
     fn test_not_found_page_is_replaced_on_a_day_without_games() {
         let mut state = InteractiveState::new(Some("2026-09-28".to_string()));
-        state.set_current_page(navigation_manager::create_page_not_found_page(999));
+        state.set_current_page(navigation_manager::create_page_not_found_page(999, 0));
 
         let page = page_for_blank_screen(
             &state,

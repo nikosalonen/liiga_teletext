@@ -515,10 +515,11 @@ fn render_block_text(text: &str) -> Vec<String> {
 }
 
 /// Creates the teletext-style "page not found" page shown when the user
-/// enters a page number that isn't in use (anything except 221/222/223).
-pub fn create_page_not_found_page(page_number: u16) -> TeletextPage {
+/// enters a page number that isn't in use (anything except 221/222/223/224).
+/// `covered_position` is the position in the page it covers.
+pub fn create_page_not_found_page(page_number: u16, covered_position: usize) -> TeletextPage {
     let mut page = TeletextPage::new(page_number, "JÄÄKIEKKO", "SM-LIIGA");
-    page.set_not_found_page(true);
+    page.set_not_found_page(covered_position);
 
     // Block art centered within the classic 40-column teletext area
     page.add_banner_line(" ".to_string());
@@ -711,7 +712,7 @@ mod tests {
 
     #[test]
     fn test_create_page_not_found_page() {
-        let page = create_page_not_found_page(234);
+        let page = create_page_not_found_page(234, 0);
         let debug = format!("{page:?}");
         // Header shows the entered page number
         assert!(debug.contains("page_number: 234"));

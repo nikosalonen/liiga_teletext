@@ -153,13 +153,21 @@ impl TeletextPage {
     }
 
     /// Marks this page as the one shown for a page number that isn't in use.
-    pub fn set_not_found_page(&mut self, is_not_found: bool) {
-        self.is_not_found_page = is_not_found;
+    /// It covers a page that was at `covered_position`.
+    pub fn set_not_found_page(&mut self, covered_position: usize) {
+        self.covered_position = Some(covered_position);
     }
 
     /// Returns whether this page says that a typed page number isn't in use.
     pub fn is_not_found_page(&self) -> bool {
-        self.is_not_found_page
+        self.covered_position.is_some()
+    }
+
+    /// The position to open when the current view is shown again: this page's
+    /// own, or that of the page under the "page not found" page.
+    pub fn position_in_view(&self) -> usize {
+        self.covered_position
+            .unwrap_or_else(|| self.get_current_page())
     }
 
     /// Makes the footer list the keys of `view`, for a page shown in that

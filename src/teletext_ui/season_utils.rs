@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::data_fetcher::GameData;
 use crate::data_fetcher::api::{create_http_client_with_timeout, fetch_regular_season_start_date};
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
 use reqwest::Client;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -89,7 +89,17 @@ const LOOKUP_REUSE_TIME: Duration = Duration::from_secs(10 * 60);
 struct CountdownLookup {
     api_domain: String,
     made_at: Instant,
+    made_on: NaiveDate,
     days: Option<i64>,
+}
+
+impl CountdownLookup {
+    /// `today` is the UTC date, like in the day count: it changes at midnight.
+    fn is_reusable(&self, api_domain: &str, today: NaiveDate) -> bool {
+        self.api_domain == api_domain
+            && self.made_on == today
+            && self.made_at.elapsed() < LOOKUP_REUSE_TIME
+    }
 }
 
 static LAST_LOOKUP: LazyLock<Mutex<Option<CountdownLookup>>> = LazyLock::new(|| Mutex::new(None));
@@ -103,10 +113,10 @@ async fn clear_last_lookup() {
 /// published yet, or can't be fetched within `time_limit`. The page waits for
 /// this, so the limit should be short.
 pub async fn days_until_regular_season(config: &Config, time_limit: Duration) -> Option<i64> {
+    let today = Utc::now().date_naive();
     let mut last_lookup = LAST_LOOKUP.lock().await;
     if let Some(lookup) = last_lookup.as_ref()
-        && lookup.api_domain == config.api_domain
-        && lookup.made_at.elapsed() < LOOKUP_REUSE_TIME
+        && lookup.is_reusable(&config.api_domain, today)
     {
         return lookup.days;
     }
@@ -124,6 +134,7 @@ pub async fn days_until_regular_season(config: &Config, time_limit: Duration) ->
     *last_lookup = Some(CountdownLookup {
         api_domain: config.api_domain.clone(),
         made_at: Instant::now(),
+        made_on: today,
         days,
     });
     days
@@ -156,6 +167,21 @@ mod tests {
                 game_of(regular_season)
             ]));
         }
+    }
+
+    #[test]
+    fn day_count_is_not_reused_on_the_next_day() {
+        let today = Utc::now().date_naive();
+        let lookup = CountdownLookup {
+            api_domain: "https://api.test".to_string(),
+            made_at: Instant::now(),
+            made_on: today,
+            days: Some(12),
+        };
+
+        assert!(lookup.is_reusable("https://api.test", today));
+        assert!(!lookup.is_reusable("https://other.test", today));
+        assert!(!lookup.is_reusable("https://api.test", today.succ_opt().unwrap()));
     }
 
     async fn config_for(server: &MockServer, response: ResponseTemplate) -> Config {

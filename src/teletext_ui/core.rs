@@ -50,7 +50,9 @@ pub struct TeletextPage {
     pub(super) is_loading_page: bool,         // Whether this is a loading/fetching page
     pub(super) is_bracket_page: bool,         // Whether this is a bracket display page
     pub(super) is_calendar_page: bool,        // Whether this is the calendar page
-    pub(super) is_not_found_page: bool, // Whether this says that a typed page number isn't in use
+    // Set on the page that says a typed page number isn't in use: the position
+    // in the page it covers
+    pub(super) covered_position: Option<usize>,
     /// The view whose keys the footer lists, when it isn't the one the page
     /// flags imply (e.g. the calendar's loading and error pages)
     pub(super) footer_view: Option<crate::ui::interactive::state_manager::ViewMode>,
@@ -188,7 +190,7 @@ impl TeletextPage {
             is_loading_page: false,
             is_bracket_page: false,
             is_calendar_page: false,
-            is_not_found_page: false,
+            covered_position: None,
             footer_view: None,
             has_bracket_data: false,
             initial_fetched_date: None,

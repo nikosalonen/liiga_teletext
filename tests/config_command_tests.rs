@@ -160,6 +160,28 @@ fn list_config_on_a_fresh_install_does_not_ask_for_the_api_domain() {
 }
 
 #[test]
+fn log_file_variable_works_without_a_config_file() {
+    let home = tempfile::tempdir().unwrap();
+    let log_dir = home.path().join("my-logs");
+    let log_file = log_dir.join("liiga.log");
+
+    let result = run(
+        &home,
+        &["--list-config"],
+        &[("LIIGA_LOG_FILE", log_file.to_str().unwrap())],
+        "",
+    );
+
+    assert!(result.status.success(), "{}", result.stderr);
+    let files: Vec<String> = std::fs::read_dir(&log_dir)
+        .expect("the log folder is created")
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].starts_with("liiga.log."), "{files:?}");
+}
+
+#[test]
 fn cancelled_first_run_asks_for_the_api_domain_once() {
     let home = tempfile::tempdir().unwrap();
 

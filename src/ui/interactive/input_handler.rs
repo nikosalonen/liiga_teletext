@@ -403,15 +403,13 @@ fn on_not_found_page(params: &KeyEventParams<'_>) -> bool {
 /// or the live mode of the standings. Call before leaving the view.
 fn remember_view(params: &mut KeyEventParams<'_>) {
     match *params.current_view {
-        // The "page not found" page has page numbers of its own; the games
-        // page number was stored when it came up
-        ViewMode::Games if !on_not_found_page(params) => {
+        ViewMode::Games => {
             if let Some(page) = params.current_page.as_ref() {
-                *params.preserved_games_page = Some(page.get_current_page());
+                *params.preserved_games_page = Some(page.position_in_view());
             }
         }
         ViewMode::Standings { live_mode } => *params.preserved_live_mode = live_mode,
-        ViewMode::Games | ViewMode::Bracket | ViewMode::Calendar => {}
+        ViewMode::Bracket | ViewMode::Calendar => {}
     }
 }
 
@@ -472,9 +470,16 @@ fn handle_page_number_input(params: &mut KeyEventParams<'_>, digit: char) {
         other => {
             let number = other.parse::<u16>().unwrap_or(0);
             tracing::info!("Page entry: page {number} not found");
-            remember_view(params);
+            // The view stays open under this page, so `remember_view` isn't
+            // called: a refresh would then bring back the old games instead of
+            // fetching new ones.
+            let covered_position = params
+                .current_page
+                .as_ref()
+                .map_or(0, TeletextPage::position_in_view);
             *params.current_page = Some(super::navigation_manager::create_page_not_found_page(
                 number,
+                covered_position,
             ));
         }
     }
@@ -768,6 +773,7 @@ pub(super) async fn handle_key_event(mut params: KeyEventParams<'_>) -> Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
 
     fn local_datetime(date: &str) -> chrono::DateTime<Local> {
         use chrono::TimeZone;
@@ -1094,6 +1100,28 @@ mod tests {
             state.preserved_games_page,
             Some(1),
             "back to the games page that was on screen"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_refresh_on_not_found_page_fetches_the_games() {
+        let mut state = KeyEventState::new();
+        state.current_page = Some(games_page_on_second_page());
+        state.last_manual_refresh = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
+
+        state.type_page("999").await;
+        state.press(KeyCode::Char('r'), KeyModifiers::NONE).await;
+
+        assert!(state.needs_refresh);
+        assert_eq!(
+            state.preserved_games_page, None,
+            "a saved position would bring back the old games without a fetch"
+        );
+        assert_eq!(
+            state.current_page.map(|page| page.position_in_view()),
+            Some(1),
+            "the refresh opens the games page that was on screen"
         );
     }
 

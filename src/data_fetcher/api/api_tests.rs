@@ -68,6 +68,8 @@ mod tests {
         }
     }
 
+    /// Clears state that all tests share, so every test that calls this must
+    /// be `#[serial]`.
     async fn clear_all_caches_for_test() {
         use crate::data_fetcher::cache::clear_all_caches;
         clear_all_caches().await;
@@ -222,6 +224,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_tournament_data_success() {
         clear_all_caches_for_test().await;
 
@@ -343,6 +346,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_success() {
         clear_all_caches_for_test().await;
 
@@ -383,6 +387,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_no_games() {
         clear_all_caches_for_test().await;
 
@@ -420,6 +425,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_returns_error_when_every_fetch_fails() {
         clear_all_caches_for_test().await;
 
@@ -452,6 +458,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_treats_missing_tournament_as_no_games() {
         clear_all_caches_for_test().await;
 
@@ -519,6 +526,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_returns_error_when_runkosarja_fails() {
         // runkosarja is the main data source. If it failed, an empty answer
         // from another tournament does not mean the day has no games.
@@ -542,6 +550,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_ignores_failed_secondary_tournament_on_empty_day() {
         // Secondary tournaments often fail while they are unannounced. When
         // runkosarja answered, the day really has no games.
@@ -567,6 +576,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_day_data_returns_games_despite_a_failed_tournament() {
         clear_all_caches_for_test().await;
         let mock_server = MockServer::start().await;
@@ -587,6 +597,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_game_data_success() {
         let mock_server = MockServer::start().await;
         let config = create_mock_config();
@@ -615,6 +626,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_game_data_no_goals() {
         let mock_server = MockServer::start().await;
         let config = create_mock_config();
@@ -752,6 +764,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_fetch_game_data_server_error() {
         let mock_server = MockServer::start().await;
         let config = create_mock_config();
@@ -1705,6 +1718,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_find_future_games_fallback() {
         clear_all_caches_for_test().await;
 
@@ -1742,6 +1756,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_find_future_games_fallback_finds_preseason_games() {
         clear_all_caches_for_test().await;
 
@@ -1789,6 +1804,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_find_future_games_fallback_no_games() {
         clear_all_caches_for_test().await;
 
@@ -2576,6 +2592,47 @@ mod tests {
             .await
             .expect("playoffs recovered");
         assert_eq!(active, vec!["playoffs"]);
+        clear_all_caches_for_test().await;
+    }
+
+    /// The interactive UI gives up on the whole fetch a few seconds after the
+    /// HTTP timeout. A slow tournament must not use up that time, or the games
+    /// the others returned never reach the screen.
+    #[tokio::test]
+    #[serial]
+    async fn test_slow_outage_does_not_hold_up_fetched_games() {
+        clear_all_caches_for_test().await;
+        let mock_server = MockServer::start().await;
+        let mut config = create_mock_config();
+        config.api_domain = mock_server.uri();
+        config.http_timeout_seconds = 1;
+        let client = create_test_http_client();
+        let date = "2024-03-15";
+        let games = || json_response(create_mock_schedule_response());
+        mount_tournament_games(&mock_server, "runkosarja", games()).await;
+        for tournament in ["playout", "qualifications"] {
+            mount_tournament_games(&mock_server, tournament, ResponseTemplate::new(404)).await;
+        }
+        mount_tournament_games_times(&mock_server, "playoffs", games(), 1).await;
+        determine_active_tournaments(&client, &config, date)
+            .await
+            .expect("every tournament answered");
+
+        crate::data_fetcher::cache::clear_all_caches().await;
+        let slow_failure = ResponseTemplate::new(502).set_delay(Duration::from_millis(700));
+        mount_tournament_games(&mock_server, "playoffs", slow_failure).await;
+        let asked = std::time::Instant::now();
+        let (active, _) = determine_active_tournaments(&client, &config, date)
+            .await
+            .expect("the regular season answered");
+
+        assert_eq!(active, vec!["runkosarja"]);
+        // With all its retries the failure takes over 4 seconds
+        assert!(
+            asked.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            asked.elapsed()
+        );
         clear_all_caches_for_test().await;
     }
 

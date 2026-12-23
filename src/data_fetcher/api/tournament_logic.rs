@@ -107,7 +107,13 @@ fn is_unavailability_error(error: &AppError) -> bool {
     )
 }
 
+/// Whether the tournament failed recently and should be skipped for now. Never
+/// true for one that has answered, even when an overlapping check that started
+/// before the answer marked it.
 async fn is_marked_unavailable(api_domain: &str, tournament: &str) -> bool {
+    if has_answered(api_domain, tournament).await {
+        return false;
+    }
     UNAVAILABLE_TOURNAMENTS
         .read()
         .await
@@ -343,7 +349,8 @@ enum TournamentCheck {
 
 /// Fetches one tournament's day response, applying the per-tournament retry
 /// budget and negative-caching long-lived unavailability errors for
-/// secondary tournaments that have never answered.
+/// secondary tournaments that have never answered. A secondary tournament gets
+/// at most the HTTP timeout for all its attempts together.
 async fn check_tournament(
     client: &Client,
     config: &Config,
@@ -365,7 +372,19 @@ async fn check_tournament(
     };
 
     info!("Checking tournament: {tournament}");
-    let check = match fetch_with_retries::<ScheduleResponse>(client, &url, max_retries).await {
+    let request = fetch_with_retries::<ScheduleResponse>(client, &url, max_retries);
+    let result = if tournament == "runkosarja" {
+        request.await
+    } else {
+        // All tournaments are waited for, and the interactive UI drops the
+        // whole fetch at `http_timeout_with_margin`. Slow retries here must
+        // not use up that time, or the games of the others are lost too.
+        let time_limit = Duration::from_secs(config.http_timeout_seconds);
+        tokio::time::timeout(time_limit, request)
+            .await
+            .unwrap_or_else(|_| Err(AppError::network_timeout(&url)))
+    };
+    let check = match result {
         Ok(response) => {
             mark_answered(&config.api_domain, tournament).await;
             TournamentCheck::Answered(response)
@@ -549,8 +568,21 @@ pub async fn determine_active_tournaments(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
 
     #[tokio::test]
+    #[serial]
+    async fn test_answered_tournament_is_not_skipped() {
+        // Two overlapping checks: one got an answer, the other started before
+        // that and failed
+        mark_answered("https://domain-c.test", "playoffs").await;
+        mark_unavailable("https://domain-c.test", "playoffs").await;
+
+        assert!(!is_marked_unavailable("https://domain-c.test", "playoffs").await);
+    }
+
+    #[tokio::test]
+    #[serial]
     async fn test_unavailable_cache_is_domain_scoped() {
         mark_unavailable("https://domain-a.test", "valmistavat_ottelut").await;
 
