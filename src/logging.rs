@@ -22,10 +22,13 @@ const DEFAULT_LOG_FILE_NAME: &str = "liiga_teletext.log";
 /// that must be kept alive for the duration of the program to ensure proper
 /// log flushing.
 pub async fn setup_logging(args: &Args) -> Result<(String, WorkerGuard), AppError> {
-    // Try to load config to get log file path if specified
-    let config_log_path = Config::load()
+    // Try to load config to get log file path if specified. This runs for every
+    // command, so it must not ask for the API domain: the commands that need
+    // it load the config themselves.
+    let config_log_path = Config::load_if_configured()
         .await
         .ok()
+        .flatten()
         .and_then(|config| config.log_file_path);
 
     let custom_log_path = args.log_file.as_deref().or(config_log_path.as_deref());

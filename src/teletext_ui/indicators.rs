@@ -152,6 +152,16 @@ impl TeletextPage {
         self.is_calendar_page
     }
 
+    /// Marks this page as the one shown for a page number that isn't in use.
+    pub fn set_not_found_page(&mut self, is_not_found: bool) {
+        self.is_not_found_page = is_not_found;
+    }
+
+    /// Returns whether this page says that a typed page number isn't in use.
+    pub fn is_not_found_page(&self) -> bool {
+        self.is_not_found_page
+    }
+
     /// Makes the footer list the keys of `view`, for a page shown in that
     /// view that isn't its usual page, such as a loading or error page.
     pub fn set_footer_view(&mut self, view: crate::ui::interactive::state_manager::ViewMode) {

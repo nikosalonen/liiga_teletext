@@ -128,7 +128,7 @@ pub struct Args {
     #[arg(long = "log-file", help_heading = "Debug")]
     pub log_file: Option<String>,
 
-    /// Set minimum refresh interval in seconds (default: auto-detect based on game count).
+    /// Set minimum refresh interval in seconds (default: 10).
     /// Higher values reduce API calls but may miss updates. Use with caution.
     #[arg(long = "min-refresh-interval", help_heading = "Display Options")]
     pub min_refresh_interval: Option<u64>,

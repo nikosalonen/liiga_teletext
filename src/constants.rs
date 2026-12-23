@@ -15,6 +15,10 @@ pub const DEFAULT_HTTP_CONNECT_TIMEOUT_SECONDS: u64 = 5;
 /// use up the outer timeout of the games fetch they are added to.
 pub const SERIES_SCORE_FETCH_TIMEOUT_SECONDS: u64 = 3;
 
+/// Time limit for looking up the season start for the footer's countdown. The
+/// games page waits for it, so it must be short.
+pub const SEASON_COUNTDOWN_TIMEOUT_SECONDS: u64 = 3;
+
 /// Safety margin added on top of the configured HTTP client timeout by outer
 /// fetch timeouts, so the HTTP layer reports the actual error before the
 /// outer timeout fires.

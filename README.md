@@ -125,12 +125,12 @@ by side with connectors, with upcoming rounds as placeholders.
 | Option | Description |
 |---|---|
 | `-d, --date <DATE>` | Show games for a date (YYYY-MM-DD) |
-| `-o, --once` | Show the scores once and exit. Useful in scripts |
+| `-o, --once` | Show the scores once and exit. Useful in scripts: the exit code is 1 if the scores can't be fetched |
 | `-c, --compact` | Compact layout with team abbreviations, 1 to 3 columns depending on terminal width |
 | `-w, --wide` | Two columns side by side, each with full game details. Needs a terminal 128+ characters wide |
 | `-p, --plain` | No clickable video links |
-| `--min-refresh-interval <SECONDS>` | Minimum time between refreshes. Higher values mean fewer API calls but slower updates |
-| `--config [DOMAIN]` | Set the API domain. Prompts for it if left out |
+| `--min-refresh-interval <SECONDS>` | Minimum time between refreshes (default: 10). Higher values mean fewer API calls but slower updates |
+| `--config [DOMAIN]` | Set the API domain. Prompts for it if left out. The domain is always tested and saved as `https://` |
 | `--set-log-file <PATH>` | Save a custom log file path in the config |
 | `--clear-log-file` | Remove the custom log file path and use the default |
 | `--log-file <PATH>` | Use a log file for this run only |

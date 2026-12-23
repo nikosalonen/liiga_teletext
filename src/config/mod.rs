@@ -26,6 +26,18 @@ pub struct Config {
     pub http_timeout_seconds: u64,
 }
 
+/// The form an API domain is saved in: `https://` in front, also in place of
+/// `http://`, and no slash at the end, because endpoint paths start with one.
+/// Test a domain in this form, so the tested address is the one that is saved.
+pub fn normalize_api_domain(api_domain: &str) -> String {
+    let domain = api_domain.trim().trim_end_matches('/');
+    let host = domain
+        .strip_prefix("https://")
+        .or_else(|| domain.strip_prefix("http://"))
+        .unwrap_or(domain);
+    format!("https://{host}")
+}
+
 /// Default HTTP timeout in seconds
 fn default_http_timeout() -> u64 {
     crate::constants::DEFAULT_HTTP_TIMEOUT_SECONDS
@@ -60,39 +72,28 @@ impl Config {
     /// - Handles first-time setup with user prompts
     /// - Environment variables take precedence over config file
     pub async fn load() -> Result<Self, AppError> {
-        let config_path = get_config_path();
+        if let Some(config) = Self::load_if_configured().await? {
+            return Ok(config);
+        }
 
-        let mut config = if Path::new(&config_path).exists() {
-            let content = fs::read_to_string(&config_path).await?;
-            toml::from_str(&content)?
-        } else {
-            // Check if API domain is provided via environment variable
-            if let Ok(api_domain) = std::env::var("LIIGA_API_DOMAIN") {
-                Config {
-                    api_domain,
-                    log_file_path: None,
-                    http_timeout_seconds: default_http_timeout(),
-                }
-            } else {
-                let api_domain = prompt_for_api_domain().await?;
-
-                let config = Config {
-                    api_domain,
-                    log_file_path: None,
-                    http_timeout_seconds: default_http_timeout(),
-                };
-
-                config.save().await?;
-                config
-            }
+        let mut config = Config {
+            api_domain: prompt_for_api_domain().await?,
+            ..Config::default()
         };
+        config.save().await?;
 
         config.apply_env_overrides(|name| std::env::var(name).ok());
-
-        // Validate configuration
         config.validate()?;
-
         Ok(config)
+    }
+
+    /// Loads configuration like [`Config::load`], but returns `None` instead
+    /// of prompting when there is no config file and no `LIIGA_API_DOMAIN`.
+    ///
+    /// Use this where the config is optional, such as logging setup, which
+    /// also runs for commands that need no API domain.
+    pub async fn load_if_configured() -> Result<Option<Self>, AppError> {
+        Self::load_if_configured_from(&get_config_path(), |name| std::env::var(name).ok()).await
     }
 
     /// Replaces file values with the `LIIGA_*` overrides that `lookup` finds.
@@ -111,6 +112,21 @@ impl Config {
         if let Some(timeout) = lookup("LIIGA_HTTP_TIMEOUT").and_then(|s| s.parse::<u64>().ok()) {
             self.http_timeout_seconds = timeout;
         }
+    }
+
+    /// [`Config::load_if_configured`] for a given path and environment.
+    async fn load_if_configured_from(
+        path: &str,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Self>, AppError> {
+        let mut config = match Self::load_saved_from_path(path).await? {
+            Some(config) => config,
+            None if lookup("LIIGA_API_DOMAIN").is_some() => Config::default(),
+            None => return Ok(None),
+        };
+        config.apply_env_overrides(lookup);
+        config.validate()?;
+        Ok(Some(config))
     }
 
     /// Loads only what is saved in the config file, without environment
@@ -372,13 +388,8 @@ impl Config {
         if !config_dir.exists() {
             fs::create_dir_all(config_dir).await?;
         }
-        let api_domain = if !self.api_domain.starts_with("https://") {
-            format!("https://{}", self.api_domain.trim_start_matches("http://"))
-        } else {
-            self.api_domain.clone()
-        };
         let content = toml::to_string_pretty(&Config {
-            api_domain,
+            api_domain: normalize_api_domain(&self.api_domain),
             log_file_path: self.log_file_path.clone(),
             http_timeout_seconds: self.http_timeout_seconds,
         })?;
@@ -422,6 +433,53 @@ log_file_path = "/custom/log/path"
 
         assert_eq!(config.api_domain, "https://api.example.com");
         assert_eq!(config.log_file_path, Some("/custom/log/path".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_load_if_configured_returns_none_on_a_fresh_install() {
+        let temp_dir = tempdir().unwrap();
+        let config_path = temp_dir.path().join("config.toml");
+
+        let config = Config::load_if_configured_from(&config_path.to_string_lossy(), |_| None)
+            .await
+            .unwrap();
+
+        assert!(config.is_none());
+        assert!(!config_path.exists());
+    }
+
+    #[tokio::test]
+    async fn test_load_if_configured_reads_the_file_with_overrides() {
+        let temp_dir = tempdir().unwrap();
+        let config_path = temp_dir.path().join("config.toml");
+        tokio::fs::write(&config_path, "api_domain = \"https://api.example.com\"\n")
+            .await
+            .unwrap();
+
+        let config = Config::load_if_configured_from(&config_path.to_string_lossy(), |name| {
+            (name == "LIIGA_HTTP_TIMEOUT").then(|| "7".to_string())
+        })
+        .await
+        .unwrap()
+        .expect("the file is there");
+
+        assert_eq!(config.api_domain, "https://api.example.com");
+        assert_eq!(config.http_timeout_seconds, 7);
+    }
+
+    #[tokio::test]
+    async fn test_load_if_configured_needs_no_file_with_a_domain_in_the_environment() {
+        let temp_dir = tempdir().unwrap();
+        let config_path = temp_dir.path().join("config.toml");
+
+        let config = Config::load_if_configured_from(&config_path.to_string_lossy(), |name| {
+            (name == "LIIGA_API_DOMAIN").then(|| "https://env.example.com".to_string())
+        })
+        .await
+        .unwrap()
+        .expect("the environment names a domain");
+
+        assert_eq!(config.api_domain, "https://env.example.com");
     }
 
     #[tokio::test]
@@ -800,7 +858,7 @@ another_extra = 123
             ("api.example.com", "https://api.example.com"),
             ("http://api.example.com", "https://api.example.com"),
             ("https://api.example.com", "https://api.example.com"),
-            ("https://api.example.com/", "https://api.example.com/"),
+            ("https://api.example.com/", "https://api.example.com"),
             ("localhost:8080", "https://localhost:8080"),
             ("http://localhost:8080", "https://localhost:8080"),
         ];

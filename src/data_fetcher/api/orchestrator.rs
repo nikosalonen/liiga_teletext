@@ -15,7 +15,7 @@ use super::season_utils::{is_historical_date, should_use_schedule_for_playoffs};
 // Game-specific API operations available from sibling game_api module
 use super::game_api::{add_series_scores, fetch_historical_games, process_games};
 // Tournament logic available from sibling tournament_logic module
-use super::tournament_logic::build_tournament_list;
+use super::tournament_logic::determine_active_tournaments;
 // Tournament-specific API operations available from sibling tournament_api module
 use super::tournament_api::{
     best_next_game_date, best_previous_game_date, determine_return_date, fetch_day_data,
@@ -115,7 +115,8 @@ pub async fn fetch_liiga_data(
     }
 
     // Build the list of tournaments to fetch based on tournament lifecycle
-    let (tournaments, cached_responses) = build_tournament_list(&client, &config, &date).await?;
+    let (tournaments, cached_responses) =
+        determine_active_tournaments(&client, &config, &date).await?;
 
     // First try to fetch data for the current date
     info!(
@@ -325,13 +326,14 @@ async fn fetch_day_responses_for_hint(
     config: &Config,
     date: &str,
 ) -> Option<std::collections::HashMap<String, crate::data_fetcher::models::ScheduleResponse>> {
-    let (tournaments, cached_responses) = match build_tournament_list(client, config, date).await {
-        Ok(result) => result,
-        Err(e) => {
-            warn!("Failed to build tournament list for date hint: {e}");
-            return None;
-        }
-    };
+    let (tournaments, cached_responses) =
+        match determine_active_tournaments(client, config, date).await {
+            Ok(result) => result,
+            Err(e) => {
+                warn!("Failed to build tournament list for date hint: {e}");
+                return None;
+            }
+        };
 
     match fetch_day_data(client, config, &tournaments, date, &[], &cached_responses).await {
         Ok((_, tournament_responses)) => Some(tournament_responses),

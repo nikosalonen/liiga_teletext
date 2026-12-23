@@ -38,20 +38,11 @@ pub(super) fn calculate_auto_refresh_interval(games: &[GameData]) -> Duration {
     }
 }
 
-/// Calculate minimum interval between refreshes based on game count
-pub(super) fn calculate_min_refresh_interval(
-    game_count: usize,
-    min_refresh_interval: Option<u64>,
-) -> Duration {
-    if let Some(user_interval) = min_refresh_interval {
-        Duration::from_secs(user_interval) // Use user-specified interval
-    } else if game_count >= 6 {
-        Duration::from_secs(30) // Minimum 30 seconds between refreshes for 6+ games
-    } else if game_count >= 4 {
-        Duration::from_secs(20) // Minimum 20 seconds between refreshes for 4-5 games
-    } else {
-        Duration::from_secs(10) // Minimum 10 seconds between refreshes for 1-3 games
-    }
+/// Shortest time between refreshes: the user's `--min-refresh-interval`, or 10
+/// seconds. The number of games doesn't matter: a full round of live games is
+/// as urgent as one game, and rate limiting (429) is handled by the backoff.
+pub(super) fn calculate_min_refresh_interval(min_refresh_interval: Option<u64>) -> Duration {
+    Duration::from_secs(min_refresh_interval.unwrap_or(10))
 }
 
 /// Parameters for auto-refresh checking

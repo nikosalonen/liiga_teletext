@@ -1,7 +1,11 @@
 use crate::config::Config;
-use crate::data_fetcher::api::fetch_regular_season_start_date;
+use crate::data_fetcher::GameData;
+use crate::data_fetcher::api::{create_http_client_with_timeout, fetch_regular_season_start_date};
 use chrono::{DateTime, Datelike, Local, Utc};
 use reqwest::Client;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 /// Calculates the number of days until the regular season starts.
 /// Returns None if the regular season has already started or if we can't determine the start date.
@@ -67,4 +71,163 @@ pub async fn calculate_days_until_regular_season(
 
     // If all API calls failed or no valid dates found, return None
     None
+}
+
+/// Whether the games on the page call for a countdown to the regular season:
+/// there are games, and none of them is a regular season game.
+pub fn wants_season_countdown(games: &[GameData]) -> bool {
+    !games.is_empty()
+        && !games
+            .iter()
+            .any(|game| game.serie.eq_ignore_ascii_case("RUNKOSARJA"))
+}
+
+/// How long a countdown lookup is reused. The games page is rebuilt every 15
+/// seconds during live games, and a failed lookup isn't in the HTTP cache.
+const LOOKUP_REUSE_TIME: Duration = Duration::from_secs(10 * 60);
+
+struct CountdownLookup {
+    api_domain: String,
+    made_at: Instant,
+    days: Option<i64>,
+}
+
+static LAST_LOOKUP: LazyLock<Mutex<Option<CountdownLookup>>> = LazyLock::new(|| Mutex::new(None));
+
+#[cfg(test)]
+async fn clear_last_lookup() {
+    *LAST_LOOKUP.lock().await = None;
+}
+
+/// Days until the regular season starts, or `None` when it has started, isn't
+/// published yet, or can't be fetched within `time_limit`. The page waits for
+/// this, so the limit should be short.
+pub async fn days_until_regular_season(config: &Config, time_limit: Duration) -> Option<i64> {
+    let mut last_lookup = LAST_LOOKUP.lock().await;
+    if let Some(lookup) = last_lookup.as_ref()
+        && lookup.api_domain == config.api_domain
+        && lookup.made_at.elapsed() < LOOKUP_REUSE_TIME
+    {
+        return lookup.days;
+    }
+
+    let client = create_http_client_with_timeout(config.http_timeout_seconds).ok()?;
+    let days = tokio::time::timeout(
+        time_limit,
+        calculate_days_until_regular_season(&client, config, None),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        tracing::warn!("Season countdown skipped: the schedule took too long");
+        None
+    });
+    *last_lookup = Some(CountdownLookup {
+        api_domain: config.api_domain.clone(),
+        made_at: Instant::now(),
+        days,
+    });
+    days
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing_utils::TestDataBuilder;
+    use serial_test::serial;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const TIME_LIMIT: Duration = Duration::from_secs(3);
+
+    fn game_of(serie: &str) -> GameData {
+        let mut game = TestDataBuilder::create_basic_game("TPS", "HIFK");
+        game.serie = serie.to_string();
+        game
+    }
+
+    #[test]
+    fn countdown_is_for_days_with_only_other_than_regular_season_games() {
+        assert!(!wants_season_countdown(&[]));
+        assert!(wants_season_countdown(&[game_of("PRACTICE")]));
+        // Games of past seasons spell the series in lower case
+        for regular_season in ["RUNKOSARJA", "runkosarja"] {
+            assert!(!wants_season_countdown(&[
+                game_of("PRACTICE"),
+                game_of(regular_season)
+            ]));
+        }
+    }
+
+    async fn config_for(server: &MockServer, response: ResponseTemplate) -> Config {
+        crate::data_fetcher::cache::clear_all_caches().await;
+        clear_last_lookup().await;
+        Mock::given(method("GET"))
+            .and(path("/schedule"))
+            .respond_with(response)
+            .mount(server)
+            .await;
+        Config {
+            api_domain: server.uri(),
+            ..Config::default()
+        }
+    }
+
+    fn schedule_starting_in(days: i64) -> ResponseTemplate {
+        let start = Utc::now() + chrono::Duration::days(days);
+        ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+            "id": 1,
+            "season": 2027,
+            "start": start.to_rfc3339(),
+            "homeTeamName": "TPS",
+            "awayTeamName": "HIFK",
+            "serie": 1,
+            "finishedType": null,
+            "started": false,
+            "ended": false,
+            "gameTime": null
+        }]))
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn counts_days_with_the_configured_api() {
+        let server = MockServer::start().await;
+        let config = config_for(&server, schedule_starting_in(12)).await;
+
+        assert_eq!(
+            days_until_regular_season(&config, TIME_LIMIT).await,
+            Some(12)
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn slow_schedule_does_not_hold_up_the_page() {
+        let server = MockServer::start().await;
+        let slow = schedule_starting_in(12).set_delay(Duration::from_secs(5));
+        let config = config_for(&server, slow).await;
+
+        let asked = std::time::Instant::now();
+        let days = days_until_regular_season(&config, Duration::from_millis(100)).await;
+
+        assert_eq!(days, None);
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn unpublished_season_is_not_asked_for_on_every_page() {
+        // During the playoffs the next season isn't published, and the games
+        // page is rebuilt every 15 seconds
+        let server = MockServer::start().await;
+        let config = config_for(&server, ResponseTemplate::new(404)).await;
+
+        assert_eq!(days_until_regular_season(&config, TIME_LIMIT).await, None);
+        let first = server.received_requests().await.unwrap().len();
+        assert!(first > 0);
+        assert_eq!(days_until_regular_season(&config, TIME_LIMIT).await, None);
+
+        assert_eq!(server.received_requests().await.unwrap().len(), first);
+    }
 }

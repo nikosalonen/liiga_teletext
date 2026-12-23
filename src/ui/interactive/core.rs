@@ -79,6 +79,9 @@ pub async fn run_interactive_ui(
             state.request_render();
         }
 
+        // Runs next to the refresh below, so it doesn't delay the games
+        refresh_coordinator.poll_bracket_check(&mut state).await;
+
         // Check if auto-refresh should be triggered
         if refresh_coordinator.should_trigger_refresh(&state, &refresh_config) {
             state.request_refresh();

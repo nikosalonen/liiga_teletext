@@ -9,7 +9,6 @@ use chrono::Local;
 use crossterm::{execute, style::Print};
 use std::cell::Cell;
 use std::io::{Stdout, Write};
-use tracing::debug;
 
 use crate::ui::teletext::colors::*;
 
@@ -23,7 +22,7 @@ pub use crate::ui::teletext::loading_indicator::LoadingIndicator;
 pub const CONTENT_MARGIN: usize = 2; // Small margin for game content from terminal border
 
 // Import utilities from modules
-use super::season_utils::calculate_days_until_regular_season;
+use super::season_utils::{days_until_regular_season, wants_season_countdown};
 
 #[derive(Debug)]
 pub struct TeletextPage {
@@ -51,6 +50,7 @@ pub struct TeletextPage {
     pub(super) is_loading_page: bool,         // Whether this is a loading/fetching page
     pub(super) is_bracket_page: bool,         // Whether this is a bracket display page
     pub(super) is_calendar_page: bool,        // Whether this is the calendar page
+    pub(super) is_not_found_page: bool, // Whether this says that a typed page number isn't in use
     /// The view whose keys the footer lists, when it isn't the one the page
     /// flags imply (e.g. the calendar's loading and error pages)
     pub(super) footer_view: Option<crate::ui::interactive::state_manager::ViewMode>,
@@ -188,6 +188,7 @@ impl TeletextPage {
             is_loading_page: false,
             is_bracket_page: false,
             is_calendar_page: false,
+            is_not_found_page: false,
             footer_view: None,
             has_bracket_data: false,
             initial_fetched_date: None,
@@ -343,49 +344,20 @@ impl TeletextPage {
         active
     }
 
-    /// Sets whether to show the season countdown in the footer.
-    /// The countdown will be displayed in the footer area if enabled and regular season hasn't started.
+    /// Shows a countdown to the regular season in the footer when none of
+    /// `games` is a regular season game and the season start is known.
+    /// Never asks the user for a config: without one there is no countdown.
     pub async fn set_show_season_countdown(&mut self, games: &[crate::data_fetcher::GameData]) {
-        // Only show countdown if we have games and they're not from the regular season yet
-        if games.is_empty() {
+        if !wants_season_countdown(games) {
             return;
         }
-
-        // Check if any game is from the regular season (runkosarja)
-        let has_regular_season_games = games.iter().any(|game| game.serie == "RUNKOSARJA");
-
-        if has_regular_season_games {
-            // Regular season has started, don't show countdown
+        let Ok(Some(config)) = Config::load_if_configured().await else {
             return;
-        }
-
-        // Find the earliest regular season game by fetching future regular season games
-        // Only attempt countdown calculation if we can load config without user interaction
-        match tokio::task::spawn_blocking(|| std::env::var("LIIGA_API_DOMAIN")).await {
-            Ok(Ok(api_domain))
-                if !api_domain.is_empty()
-                    && api_domain != "placeholder"
-                    && api_domain != "test"
-                    && api_domain != "unset" =>
-            {
-                // Config is available via environment variable, safe to calculate countdown
-                let client = reqwest::Client::new();
-                let config = match Config::load().await {
-                    Ok(config) => config,
-                    Err(_) => return, // Skip countdown if config loading fails
-                };
-
-                if let Some(days_until_season) =
-                    calculate_days_until_regular_season(&client, &config, None).await
-                {
-                    let countdown_text = format!("Runkosarjan alkuun {days_until_season} päivää");
-                    self.season_countdown = Some(countdown_text);
-                }
-            }
-            _ => {
-                // No valid API domain available, skip countdown to prevent interactive config reads
-                debug!("Skipping season countdown due to missing or invalid LIIGA_API_DOMAIN");
-            }
+        };
+        let time_limit =
+            std::time::Duration::from_secs(crate::constants::SEASON_COUNTDOWN_TIMEOUT_SECONDS);
+        if let Some(days) = days_until_regular_season(&config, time_limit).await {
+            self.season_countdown = Some(format!("Runkosarjan alkuun {days} päivää"));
         }
     }
 

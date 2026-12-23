@@ -1,7 +1,9 @@
-//! Runs the real binary against a config file in a temporary home directory,
-//! to check what the config-update commands write back to that file.
+//! Runs the real binary with a temporary home directory, to check what the
+//! config-update commands write to the config file, when the app asks for the
+//! API domain, and how a failed `--once` ends.
 #![cfg(unix)]
 
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -28,25 +30,35 @@ fn write_config(home: &Path, content: &str) -> PathBuf {
     path
 }
 
-/// Starts a server that answers every request with 200, so the API domain
-/// prompt accepts its URL. Returns that URL.
-fn start_ok_server() -> String {
+/// Starts a plain HTTP server that answers every request with `status`.
+/// Returns its URL.
+fn start_server(status: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let mut request = [0u8; 1024];
             let _ = stream.read(&mut request);
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            let response = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+            let _ = stream.write_all(response.as_bytes());
         }
     });
     url
 }
 
+/// How a run of the binary ended, and what it printed.
+struct Run {
+    status: ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
 /// Runs the binary with only the given `LIIGA_*` variables set and `input`
 /// on stdin. The process is killed after 30 seconds, so a prompt that
 /// waits for more input fails the test instead of hanging it.
-fn run(home: &TempDir, args: &[&str], env: &[(&str, &str)], input: &str) -> ExitStatus {
+fn run(home: &TempDir, args: &[&str], env: &[(&str, &str)], input: &str) -> Run {
+    let stdout_path = home.path().join("stdout.txt");
+    let stderr_path = home.path().join("stderr.txt");
     let mut command = Command::new(env!("CARGO_BIN_EXE_liiga_teletext"));
     command
         .args(args)
@@ -56,9 +68,12 @@ fn run(home: &TempDir, args: &[&str], env: &[(&str, &str)], input: &str) -> Exit
         .env_remove("LIIGA_API_DOMAIN")
         .env_remove("LIIGA_LOG_FILE")
         .env_remove("LIIGA_HTTP_TIMEOUT")
+        // Nothing here needs the internet; this stops the version check
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .env("NO_PROXY", "127.0.0.1")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(File::create(&stdout_path).unwrap())
+        .stderr(File::create(&stderr_path).unwrap());
     for (key, value) in env {
         command.env(key, value);
     }
@@ -73,7 +88,11 @@ fn run(home: &TempDir, args: &[&str], env: &[(&str, &str)], input: &str) -> Exit
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            return status;
+            return Run {
+                status,
+                stdout: std::fs::read_to_string(&stdout_path).unwrap(),
+                stderr: std::fs::read_to_string(&stderr_path).unwrap(),
+            };
         }
         if Instant::now() > deadline {
             child.kill().unwrap();
@@ -89,7 +108,7 @@ fn set_log_file_does_not_save_environment_overrides() {
     let config_path = write_config(home.path(), &format!("api_domain = \"{FILE_DOMAIN}\"\n"));
     let log_path = home.path().join("custom.log");
 
-    let status = run(
+    let Run { status, .. } = run(
         &home,
         &["--set-log-file", log_path.to_str().unwrap()],
         &[
@@ -116,11 +135,75 @@ fn set_log_file_keeps_an_invalid_config_file() {
     let broken = format!("api_domain = \"{FILE_DOMAIN}\"\nhttp_timeout_seconds = \n");
     let config_path = write_config(home.path(), &broken);
 
-    // Answer the domain prompt with a working URL, so that code which
-    // falls back to defaults would get as far as saving over the file
-    let input = format!("{}\n", start_ok_server());
-    let status = run(&home, &["--set-log-file", "/tmp/unused.log"], &[], &input);
+    let result = run(&home, &["--set-log-file", "/tmp/unused.log"], &[], "");
 
-    assert!(!status.success(), "command should fail on an invalid file");
+    assert!(!result.status.success(), "should fail on an invalid file");
+    assert!(
+        result.stderr.contains("Invalid config file"),
+        "must not fall back to defaults: {}",
+        result.stderr
+    );
     assert_eq!(std::fs::read_to_string(&config_path).unwrap(), broken);
+}
+
+const PROMPT: &str = "API DOMAIN CONFIGURATION";
+
+#[test]
+fn list_config_on_a_fresh_install_does_not_ask_for_the_api_domain() {
+    let home = tempfile::tempdir().unwrap();
+
+    let result = run(&home, &["--list-config"], &[], "");
+
+    assert!(result.status.success(), "{}", result.stderr);
+    assert!(!result.stdout.contains(PROMPT), "{}", result.stdout);
+    assert!(result.stdout.contains("No configuration found"));
+}
+
+#[test]
+fn cancelled_first_run_asks_for_the_api_domain_once() {
+    let home = tempfile::tempdir().unwrap();
+
+    let result = run(&home, &["--once"], &[], "\n\n\n");
+
+    assert!(!result.status.success());
+    assert_eq!(result.stdout.matches(PROMPT).count(), 1);
+}
+
+#[test]
+fn config_tests_the_address_it_saves() {
+    // The server speaks only HTTP and the domain is saved as https://, so
+    // saving it would leave the app with an address that doesn't work
+    let home = tempfile::tempdir().unwrap();
+    let http_only = start_server("200 OK");
+
+    let result = run(&home, &["--config", &http_only], &[], "");
+
+    assert!(!result.status.success(), "{}", result.stdout);
+    assert!(result.stderr.contains("API test failed"));
+    assert!(!result.stdout.contains(PROMPT), "{}", result.stdout);
+    assert!(!config_file(home.path()).exists());
+}
+
+#[test]
+fn failed_once_prints_the_error_and_exits_with_1() {
+    let home = tempfile::tempdir().unwrap();
+    let api = start_server("400 Bad Request");
+
+    let result = run(&home, &["--once"], &[("LIIGA_API_DOMAIN", &api)], "");
+
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "scripts must see the failure"
+    );
+    assert!(
+        result.stdout.contains("Virhe haettaessa otteluita"),
+        "stdout: {}\nstderr: {}",
+        result.stdout,
+        result.stderr
+    );
+    assert!(
+        !result.stdout.contains("\x1b[0J"),
+        "must not clear the terminal"
+    );
 }

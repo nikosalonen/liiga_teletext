@@ -107,7 +107,7 @@ pub async fn handle_config_update_command(args: &Args) -> Result<(), AppError> {
         } else {
             // Test the provided URL before saving (with spinner)
             match test_api_with_animation(new_domain).await {
-                Ok(()) => {
+                Ok(tested_domain) => {
                     let _ = execute!(
                         stdout(),
                         SetForegroundColor(TELETEXT_GREEN),
@@ -115,7 +115,7 @@ pub async fn handle_config_update_command(args: &Args) -> Result<(), AppError> {
                         Print("API connection successful!\n"),
                         ResetColor
                     );
-                    config.api_domain = new_domain.clone();
+                    config.api_domain = tested_domain;
                 }
                 Err(e) => {
                     return Err(AppError::config_error(format!(
@@ -138,8 +138,8 @@ pub async fn handle_config_update_command(args: &Args) -> Result<(), AppError> {
         );
     }
 
-    // No saved domain. Usually there is no file because LIIGA_API_DOMAIN is
-    // set, so Config::load() in setup_logging didn't prompt and create one.
+    // No saved domain: a fresh install, or LIIGA_API_DOMAIN is used instead
+    // of a config file.
     if config.api_domain.is_empty() {
         config.api_domain = prompt_for_api_domain().await?;
     }
@@ -164,6 +164,15 @@ pub async fn handle_config_update_command(args: &Args) -> Result<(), AppError> {
     Ok(())
 }
 
+/// How a `--once` run ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OnceOutcome {
+    Shown,
+    /// The games could not be fetched; the page says why. The process should
+    /// exit with an error code, so scripts notice.
+    FetchFailed,
+}
+
 /// Handles the --once command (quick view mode).
 ///
 /// Fetches and displays game data once, then exits.
@@ -172,7 +181,7 @@ pub async fn handle_config_update_command(args: &Args) -> Result<(), AppError> {
 pub async fn handle_once_command(
     args: &Args,
     version_check: version::VersionCheck,
-) -> Result<(), AppError> {
+) -> Result<OnceOutcome, AppError> {
     // In --once mode, don't show loading messages (only show in interactive mode)
 
     let (games, fetched_date) = match fetch_liiga_data(args.date.clone()).await {
@@ -180,6 +189,8 @@ pub async fn handle_once_command(
         Err(e) => {
             let mut error_page = TeletextPage::new(221, "JÄÄKIEKKO", "SM-LIIGA")
                 .with_video_links_disabled(args.disable_links)
+                .with_footer(false)
+                .with_ignore_height_limit(true)
                 .with_compact_mode(args.compact)
                 .with_wide_mode(args.wide);
             error_page.add_error_message(&format!("Virhe haettaessa otteluita: {e}"));
@@ -188,7 +199,7 @@ pub async fn handle_once_command(
 
             error_page.render_buffered(&mut stdout())?;
             println!();
-            return Ok(());
+            return Ok(OnceOutcome::FetchFailed);
         }
     };
 
@@ -267,7 +278,7 @@ pub async fn handle_once_command(
     // Show version info after display if update is available
     version::report_version_check(version_check).await;
 
-    Ok(())
+    Ok(OnceOutcome::Shown)
 }
 
 #[cfg(test)]

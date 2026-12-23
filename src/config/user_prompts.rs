@@ -62,15 +62,11 @@ fn println_colored(text: &str, color: Color) {
     );
 }
 
-/// Animated spinner during API test
-pub async fn test_api_with_animation(api_url: &str) -> Result<(), String> {
-    let url = if api_url.starts_with("http://") || api_url.starts_with("https://") {
-        api_url.to_string()
-    } else {
-        format!("https://{api_url}")
-    };
-
-    let test_url = format!("{}/tournament", url.trim_end_matches('/'));
+/// Tests the API at `api_domain` while showing a spinner. Returns the domain in
+/// the form it was tested in, which is also the form it is saved in.
+pub async fn test_api_with_animation(api_domain: &str) -> Result<String, String> {
+    let api_domain = super::normalize_api_domain(api_domain);
+    let test_url = format!("{api_domain}/tournament");
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -108,7 +104,7 @@ pub async fn test_api_with_animation(api_url: &str) -> Result<(), String> {
                     cursor::MoveToColumn(0),
                     Clear(ClearType::CurrentLine)
                 );
-                return result;
+                return result.map(|()| api_domain);
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
                 // Still waiting, update spinner
@@ -221,11 +217,11 @@ pub async fn prompt_for_api_domain() -> Result<String, AppError> {
         println!();
 
         match test_api_with_animation(&input).await {
-            Ok(()) => {
+            Ok(api_domain) => {
                 print_colored("  ✓ ", TELETEXT_GREEN);
                 println_colored("API connection successful!", TELETEXT_GREEN);
                 println!();
-                return Ok(input);
+                return Ok(api_domain);
             }
             Err(e) => {
                 print_colored("  ✗ ", TELETEXT_RED);

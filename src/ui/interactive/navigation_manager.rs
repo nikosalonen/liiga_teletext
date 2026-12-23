@@ -518,6 +518,7 @@ fn render_block_text(text: &str) -> Vec<String> {
 /// enters a page number that isn't in use (anything except 221/222/223).
 pub fn create_page_not_found_page(page_number: u16) -> TeletextPage {
     let mut page = TeletextPage::new(page_number, "JÄÄKIEKKO", "SM-LIIGA");
+    page.set_not_found_page(true);
 
     // Block art centered within the classic 40-column teletext area
     page.add_banner_line(" ".to_string());

@@ -19,6 +19,7 @@ mod testing_utils;
 
 use clap::Parser;
 use cli::Args;
+use commands::OnceOutcome;
 use config::Config;
 use error::AppError;
 
@@ -29,8 +30,7 @@ async fn main() -> Result<(), AppError> {
     // Validate argument combinations
     commands::validate_args(&args)?;
 
-    // Before logging setup: that loads the config, which prompts for the API
-    // domain on a fresh install, and logs a line `--version` doesn't need
+    // Before logging setup: that logs a line `--version` doesn't need
     if args.version {
         return commands::handle_version_command().await;
     }
@@ -89,7 +89,14 @@ async fn main() -> Result<(), AppError> {
         if let Some(problem) = &timezone_problem {
             eprintln!("WARNING: {}", problem.message());
         }
-        return commands::handle_once_command(&args, version_check).await;
+        return match commands::handle_once_command(&args, version_check).await? {
+            OnceOutcome::Shown => Ok(()),
+            // The page already shows the error. As above, drop the guard first.
+            OnceOutcome::FetchFailed => {
+                drop(_guard);
+                std::process::exit(1);
+            }
+        };
     }
 
     // Interactive mode. The warning is handed over rather than printed here
