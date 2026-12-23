@@ -18,6 +18,11 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.target }}
+    # Skip Dependabot's cargo PRs: four release builds each are slow, and
+    # test.yml still tests them, but only on Linux. Its GitHub Actions updates
+    # still build when they change this file.
+    # head_ref is empty on tag pushes and manual runs, so those always build.
+    if: ${{ !startsWith(github.head_ref, 'dependabot/cargo/') }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
