@@ -16,8 +16,6 @@ pub struct LayoutConfig {
     pub score_column: usize,
     /// Column position for the live game clock
     pub clock_column: usize,
-    /// Column position for play icon alignment
-    pub play_icon_column: usize,
     /// Maximum width needed for player names in goal events
     pub max_player_name_width: usize,
     /// Maximum width needed for goal type indicators (YV, IM, TM, etc.)
@@ -32,7 +30,6 @@ impl Default for LayoutConfig {
             away_team_width: 20,
             score_column: 51,
             clock_column: 59,
-            play_icon_column: 51,
             max_player_name_width: 17,
             max_goal_types_width: 8,
         }

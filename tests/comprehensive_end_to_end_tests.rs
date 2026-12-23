@@ -231,10 +231,6 @@ async fn test_layout_system_all_game_scenarios() {
         layout_config.separator_width
     );
     assert!(
-        layout_config.play_icon_column > 40,
-        "Play icon should be positioned after team areas"
-    );
-    assert!(
         layout_config.max_player_name_width >= 10,
         "Should accommodate player names"
     );
@@ -466,10 +462,6 @@ async fn test_error_handling_comprehensive_scenarios() {
     assert!(
         layout_config.away_team_width > 0,
         "Should provide reasonable away team width"
-    );
-    assert!(
-        layout_config.play_icon_column > 0,
-        "Should provide reasonable play icon position"
     );
 
     // Test page creation with malformed data

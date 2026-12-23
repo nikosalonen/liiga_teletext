@@ -170,15 +170,8 @@ impl TeletextPage {
         let games_for_layout = self.extract_games_for_layout(visible_rows);
         let terminal_width = self.layout_width() as usize;
 
-        let layout_config = if self.wide_mode && self.can_fit_two_pages() {
-            // In wide mode, calculate layout for individual columns (approximately 60 chars each)
-            let wide_column_width = 60; // Typical wide mode column width
-            ColumnLayoutManager::new_for_wide_mode_column(wide_column_width, CONTENT_MARGIN)
-                .calculate_wide_mode_layout(&games_for_layout)
-        } else {
-            ColumnLayoutManager::new(terminal_width, CONTENT_MARGIN)
-                .calculate_layout(&games_for_layout)
-        };
+        let layout_config = ColumnLayoutManager::new(terminal_width, CONTENT_MARGIN)
+            .calculate_layout(&games_for_layout);
 
         for row in visible_rows {
             match row {
